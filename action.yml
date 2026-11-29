@@ -38,7 +38,7 @@ inputs:
     description: A server that serves snapshot.debian.org's paths, passed as --mirror. Empty for snapshot.debian.org itself.
     default: ""
   jobs:
-    description: How many images build at a time, passed to build as --jobs. Empty for the default, the runner's CPUs held back by its free memory; 1 builds one image after another. Needs factory 0.7.0 or newer: the Action stops early when the release your lock pins is older.
+    description: How many images build at a time, passed to build as --jobs. Empty for the default, the runner's CPUs held back by its free memory; 1 builds one image after another. Needs factory 0.7.0 or newer; the Action stops early when the release your lock pins is older.
     default: ""
   pyz:
     description: A local .pyz to run instead of the release the lock pins, not checked against the lock. Only for testing the factory itself.
