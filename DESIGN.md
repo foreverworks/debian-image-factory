@@ -885,8 +885,9 @@ service. An ID that is still not listed is refused: `<ID> is not listed by archi
 is <ID>)`.
 The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pure.
 
-- `lock snapshot --latest` writes `debian_snapshots` with the newest ID each archive lists, and
-  removes `debian_snapshot`: the one-command migration of a lock written before schema 3.
+- `lock snapshot --latest` writes `debian_snapshots` with the newest ID each archive lists that is at
+  least 30 minutes old (`snapshots.SETTLE`: the service lists a snapshot minutes before its files stop
+  answering 404), and removes `debian_snapshot`: the one-command migration of a lock written before schema 3.
 - `lock snapshot --id <ID>` takes a bare ID (resolved per archive as above) and writes the same.
   `lock snapshot --id debian=<ID> [--id debian-security=<ID>]` moves only the archives named, each to
   an ID it lists; on a lock with `debian_snapshot` the archive not named keeps what the old ID served.
@@ -894,7 +895,7 @@ The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pur
   archive is pinned to and whether it is completed (listed, or for a bare ID the stricter rule), and
   fails an ID its archive does not list.
 - `plan --snapshot lock|latest|<ID>|debian=<ID>,debian-security=<ID>` chooses the snapshots without
-  editing the lock (default `lock`). `latest` is the newest ID each archive lists, for a nightly run
+  editing the lock (default `lock`). `latest` is the newest ID each archive lists that is at least 30 minutes old, for a nightly run
   whose consumer writes the new IDs into the lock only once its builds pass. A missing or unknown
   archive is a usage error.
 - `lock baseline --id <ID>` moves the baseline. It stays one ID for both archives under the stricter

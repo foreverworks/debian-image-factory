@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `plan --snapshot latest` and `lock snapshot --latest` pick the newest ID each archive lists that is at least
+  30 minutes old. snapshot.debian.org lists a new snapshot a few minutes before its files stop answering 404, so a
+  nightly that started just after a publish failed reading `InRelease`; it now builds from the snapshot before.
+
 ## 0.9.0 (2026-11-24)
 
 - A release publishes the boot checks' container image (`builder/vm.Dockerfile`, what `scripts/builder vm` builds) to

@@ -145,7 +145,7 @@ def resolve_snapshots(choice: snapshots.Pin, lock_pin: snapshots.Pin | None, sou
     pin = lock_pin if choice == "lock" else choice
     found = read_listings(sources, snapshots.named(pin) if pin is not None else None)
     try:
-        return snapshots.resolve(choice, found, lock_pin)
+        return snapshots.resolve(choice, found, lock_pin, datetime.datetime.now(datetime.UTC))
     except ValueError as error:
         raise Failed(str(error)) from None
 
@@ -238,7 +238,7 @@ def lock_snapshot(lock_path: Path, choice: snapshots.Pin, sources: Sources, out:
     found = read_listings(sources, {**kept_ids, **named})
     try:
         if not partial:
-            chosen = snapshots.resolve(choice, found, lock_pin)
+            chosen = snapshots.resolve(choice, found, lock_pin, datetime.datetime.now(datetime.UTC))
         else:
             # some archives named: the others keep what the lock pins, a bare ID resolved to what each serves
             if lock_pin is None:

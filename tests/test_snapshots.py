@@ -1,7 +1,7 @@
 import json
 import unittest
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -281,6 +281,23 @@ class ProblemsAndResolveTests(unittest.TestCase):
             snapshots.resolve("latest", {"a": A, "b": []}, "20260101T000000Z")
         with self.assertRaisesRegex(ValueError, "no archive is in use"):
             snapshots.resolve("latest", {}, "20260101T000000Z")
+
+    def test_resolve_latest_skips_an_id_published_minutes_ago(self) -> None:
+        # Issue #11: the service lists a new snapshot minutes before its files stop answering 404, so `latest`
+        # with a clock takes the newest ID that is at least SETTLE old in each archive.
+        just_after = datetime(2026, 1, 3, 12, 10, tzinfo=UTC)  # b's newest is ten minutes old
+        self.assertEqual(
+            snapshots.resolve("latest", self.both, None, just_after),
+            {"a": "20260103T000000Z", "b": "20260102T120000Z"},
+        )
+        settled = datetime(2026, 1, 3, 12, 30, tzinfo=UTC)  # exactly SETTLE old: taken
+        self.assertEqual(
+            snapshots.resolve("latest", self.both, None, settled),
+            {"a": "20260103T000000Z", "b": "20260103T120000Z"},
+        )
+        self.assertEqual(snapshots.SETTLE, timedelta(minutes=30))
+        with self.assertRaisesRegex(ValueError, "archive a, b lists no snapshot older than 20251231T233000Z"):
+            snapshots.resolve("latest", self.both, None, datetime(2026, 1, 1, tzinfo=UTC))
 
     def test_resolve_refuses_what_cannot_be_used(self) -> None:
         with self.assertRaisesRegex(ValueError, "lock's snapshot ID 20260103T000000Z cannot be used.*not completed"):

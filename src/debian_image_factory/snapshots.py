@@ -15,7 +15,7 @@ resolution everything works on `Snapshots`: archive name to the exact ID it list
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 
 ARCHIVES: Final = ("debian", "debian-security")
@@ -32,6 +32,10 @@ type Pin = str | Mapping[str, str]
 
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _ID_FORMAT = "%Y%m%dT%H%M%SZ"
+SETTLE: Final = timedelta(minutes=30)
+"""How old a listed ID must be before `latest` picks it. The service lists a snapshot minutes before its files
+stop answering 404 (debian-security 20261129T181258Z: 404 at 18:13 and 18:14 UTC, served at 18:16), so the
+newest ID is skipped until it is this old, and a nightly started just after a publish builds the one before."""
 CHOICES = ("lock", "latest")
 """The words `plan --snapshot` accepts besides IDs."""
 
@@ -168,14 +172,21 @@ def listed_in_answer(data: object, archive: str, snapshot_id: str) -> bool:
     return snapshot_id in parse_listing(data, archive)
 
 
-def latest(listings: Listings) -> dict[str, str]:
-    """The newest listed ID of each archive. Raises ValueError when there is none or an archive lists nothing."""
+def latest(listings: Listings, now: datetime | None = None) -> dict[str, str]:
+    """The newest listed ID of each archive; with `now` (UTC), the newest one at least `SETTLE` old. Raises
+    ValueError when there is none or an archive lists nothing (old enough)."""
     if not listings:
         raise ValueError("no archive is in use, so there is no snapshot to pick")
     empty = [archive for archive, ids in listings.items() if not ids]
     if empty:
         raise ValueError(f"archive {', '.join(empty)} lists no snapshots")
-    return {archive: ids[-1] for archive, ids in listings.items()}
+    if now is None:
+        return {archive: ids[-1] for archive, ids in listings.items()}
+    settled = (now - SETTLE).strftime(_ID_FORMAT)
+    young = [archive for archive, ids in listings.items() if ids[0] > settled]
+    if young:
+        raise ValueError(f"archive {', '.join(young)} lists no snapshot older than {settled}")
+    return {archive: ids[bisect_right(ids, settled) - 1] for archive, ids in listings.items()}
 
 
 def _whereabouts(snapshot_id: str, ids: Sequence[str]) -> str:
@@ -285,13 +296,13 @@ def resolve_exact(snapshots: Snapshots, listings: Listings, label: str) -> dict[
     return {archive: snapshots[archive] for archive in listings}
 
 
-def resolve(choice: Pin, listings: Listings, lock_pin: Pin | None) -> dict[str, str]:
+def resolve(choice: Pin, listings: Listings, lock_pin: Pin | None, now: datetime | None = None) -> dict[str, str]:
     """What `plan --snapshot <choice>` builds from, as the exact ID of each archive: the lock's (`lock`), the
-    newest listed ID of each (`latest`), a bare ID (the older rule, then what each archive serves at it) or
-    an exact ID per archive. Raises ValueError, with every problem named, when there is none or an ID cannot
-    be used."""
+    newest listed ID of each (`latest`, with `now` the newest at least `SETTLE` old), a bare ID (the older
+    rule, then what each archive serves at it) or an exact ID per archive. Raises ValueError, with every
+    problem named, when there is none or an ID cannot be used."""
     if choice == "latest":
-        return latest(listings)
+        return latest(listings, now)
     if choice == "lock":
         if lock_pin is None:
             raise ValueError("the lock pins no snapshot (`lock snapshot --latest` writes debian_snapshots)")
