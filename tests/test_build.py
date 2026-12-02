@@ -37,12 +37,15 @@ class SourcesTest(unittest.TestCase):
     def test_baseline_pins_every_suite(self) -> None:
         text = core.image_sources("baseline", "trixie", ["main"], "20261108T000000Z")
         self.assertEqual(text.count("Snapshot: 20261108T000000Z"), 2)
+        # Issue #7: a snapshot's trixie-updates Release expires after seven days; the pin must outlive it.
+        self.assertEqual(text.count("Snapshot: 20261108T000000Z\nCheck-Valid-Until: no\n"), 2)
 
     def test_baseline_except_security_leaves_security_live(self) -> None:
         text = core.image_sources("baseline-except-security", "trixie", ["main"], "20261108T000000Z")
         debian, security = text.split("\n\n")
-        self.assertIn("Snapshot: 20261108T000000Z", debian)
+        self.assertIn("Snapshot: 20261108T000000Z\nCheck-Valid-Until: no", debian)
         self.assertNotIn("Snapshot", security)
+        self.assertNotIn("Check-Valid-Until", security)
 
     def test_baseline_without_one_and_unknown_modes_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "needs the baseline"):

@@ -76,7 +76,9 @@ def image_sources(mode: str, suite: str, components: Sequence[str], baseline: st
 
     `live` points at deb.debian.org and security.debian.org; `baseline` pins every suite to the
     baseline snapshot with apt's `Snapshot:` field; `baseline-except-security` pins main and updates
-    and leaves security live. The build snapshot never appears here."""
+    and leaves security live. A pinned paragraph also turns apt's date check off (`Check-Valid-Until: no`):
+    a snapshot's `trixie-updates` Release is valid for seven days, so without it `apt-get update` on the
+    image fails a week after the baseline. The build snapshot never appears here."""
     if mode not in ("live", "baseline", "baseline-except-security"):
         raise ValueError(f"apt_sources {mode!r} is not live, baseline or baseline-except-security")
     if mode != "live" and baseline is None:
@@ -92,7 +94,7 @@ def image_sources(mode: str, suite: str, components: Sequence[str], baseline: st
             f"Signed-By: {IMAGE_KEYRING}",
         ]
         if pinned:
-            lines.append(f"Snapshot: {baseline}")
+            lines += [f"Snapshot: {baseline}", "Check-Valid-Until: no"]
         paragraphs.append("\n".join(lines) + "\n")
     return "\n".join(paragraphs)
 

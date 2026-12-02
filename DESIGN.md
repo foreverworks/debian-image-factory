@@ -521,6 +521,10 @@ definition lacks.
 | `baseline` | every suite at the baseline snapshot | the baseline |
 | `baseline-except-security` | main and updates at the baseline, security live | the baseline |
 
+A paragraph pinned to the baseline also carries `Check-Valid-Until: no`. A snapshot's `trixie-updates`
+Release is valid for seven days, so with apt's date check on, `apt-get update` on the image would fail
+from a week after the baseline. The snapshot is fixed and signed, so its age says nothing about it.
+
 The build snapshot is never written into an image: it is how the factory chose the packages, not
 something the image needs afterwards.
 
