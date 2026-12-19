@@ -6,7 +6,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
-from debian_image_factory import planfile
+from debian_image_factory import ENGINE, planfile
 from tests.support.fixture_archive import FIRST_ID
 from tests.test_fetch import FetchCase
 
@@ -30,7 +30,7 @@ class PlanFileTest(FetchCase):
 
     def test_a_real_plan_parses(self) -> None:
         plan = planfile.parse_plan(json.loads(self.plan_text))
-        self.assertEqual((plan["schema"], plan["engine"], plan["baseline"]), (2, 1, None))
+        self.assertEqual((plan["schema"], plan["engine"], plan["baseline"]), (2, ENGINE, None))
         self.assertEqual(plan["snapshots"], {"debian": FIRST_ID, "debian-security": FIRST_ID})
         self.assertEqual(plan["debian"], {"suite": "trixie", "components": ("main",), "architecture": "amd64"})
         self.assertEqual(sorted(plan["images"]), ["app-a", "app-b", "app-c", "core"])

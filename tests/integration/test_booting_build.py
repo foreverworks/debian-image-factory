@@ -39,12 +39,19 @@ from .test_core_build import EXAMPLES, ROOT, factory, files, sha256_of
 EPOCH = 1754697600
 BASELINE = "20261108T000000Z"
 
-EXPECTED_OS: dict[int, str] = {1: "47b403d5e3f21d01f247a69945ee6bdeada5290650db466872f101a42707497a"}
-EXPECTED_INSTALLER: dict[int, str] = {1: "204e53953a4da90061aef02e216139dc9f2b44752138e66bd6327f6590a8916f"}
+EXPECTED_OS: dict[int, str] = {
+    1: "47b403d5e3f21d01f247a69945ee6bdeada5290650db466872f101a42707497a",
+    2: "81c8ac719a44f2b851a7a5cbf5f7b20cf022a669b84f4c3ee6fc0445bc2abb1e",
+}
+EXPECTED_INSTALLER: dict[int, str] = {
+    1: "204e53953a4da90061aef02e216139dc9f2b44752138e66bd6327f6590a8916f",
+    2: "204e53953a4da90061aef02e216139dc9f2b44752138e66bd6327f6590a8916f",
+}
 """The engine revision guard (DESIGN 12) for the example `os` and `installer` at the example lock's snapshot, the
 sha256 of the file per engine revision, as `test_core_build.EXPECTED_CORE` does for core. A change to these bytes
 without a raised ENGINE fails here; a change to the examples, the lock or the builder updates them in the same
-commit."""
+commit. Revision 2 (baseline sources carry `Check-Valid-Until: no`) changed the `os` bytes only: the installer's
+`apt_sources` is live, so its digest is the same under both revisions."""
 
 CHILDREN = """
 [images.os-tools]

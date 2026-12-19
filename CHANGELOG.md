@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The engine revision is 2. The `Check-Valid-Until: no` line in baseline apt sources changed the bytes of images with
+  `apt_sources` `baseline` or `baseline-except-security` without raising it, which the engine revision guard caught.
+  Every identity changes once, so every image is built again on the next plan, and a published image keeps the
+  identity and the digest it was built with. Besides the images with baseline apt sources, only OCI images differ in
+  bytes (the engine number is in their manifest's identity annotation); a core, tarball, kit or squashfs built from the
+  same inputs keeps its digest.
 - `publish --sign` and `verify` accept cosign 3.1.4 or any later 3.x release, not exactly 3.1.4: the Action and the
   workflows install the newer releases that dependency updates bring, and a consumer's workflow may pin another 3.x.
   An older cosign and another major version are still refused, each with its own message, before anything is written.

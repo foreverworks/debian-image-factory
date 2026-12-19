@@ -1927,6 +1927,10 @@ commit with its version.
   records both digests and compares them with `test --check byte-equal --twin`), so all three are guarded,
   and their bytes hold no commit. The day an OCI image's digest is guarded, its fixture is built from a
   definition with no git remote, so the expected digest does not move with the repository's HEAD (5.3).
+  The engine number enters an OCI image's bytes (the identity annotation of its manifest carries it), but never a
+  tarball's, a squashfs's or a kit's, so a revision raised for another reason leaves the three guarded digests as they
+  were. A revision that changes some of the guarded bytes gets a new entry in every table, with the same digest where
+  the bytes held: revision 2 (baseline apt sources carry `Check-Valid-Until: no`) changed the example `os` only.
   A kind not yet byte-equal (OCI, Incus) relies on review: any change to its build code raises the revision.
 - QEMU with KVM: `installer-boot`, `os-boot`, `two-clones` for the installer and OS, and
   `incus-boot` in a Debian 13 VM with Incus from the same snapshot (6.0.4 in Debian 13). QEMU runs in

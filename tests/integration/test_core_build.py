@@ -27,7 +27,10 @@ from tests.support import builder_images
 ROOT = Path(__file__).resolve().parent.parent.parent
 EXAMPLES = ROOT / "examples"
 
-EXPECTED_CORE: dict[int, str] = {1: "6b9547107518bccd947bb570cc9689447192b85e9fa460fcc3cc4b3c44f855bc"}
+EXPECTED_CORE: dict[int, str] = {
+    1: "6b9547107518bccd947bb570cc9689447192b85e9fa460fcc3cc4b3c44f855bc",
+    2: "6b9547107518bccd947bb570cc9689447192b85e9fa460fcc3cc4b3c44f855bc",
+}
 """The engine revision guard (DESIGN 12): the sha256 of the example core at the example lock's
 snapshot, per engine revision. A change that alters these bytes without raising ENGINE fails here;
 a change to the example's core, its lock or the builder updates the digest in the same commit."""

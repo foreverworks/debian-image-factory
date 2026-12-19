@@ -8,5 +8,5 @@ from typing import Final
 
 __version__: Final = "0.9.0"
 
-ENGINE: Final = 1
+ENGINE: Final = 2
 """The engine revision: raised only by a change that can alter the bytes the factory writes (DESIGN 7.1)."""
