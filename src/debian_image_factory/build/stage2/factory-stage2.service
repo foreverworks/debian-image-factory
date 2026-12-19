@@ -1,0 +1,17 @@
+[Unit]
+Description=Find, check and mount the second stage of this installer
+Documentation=file:///usr/lib/factory/stage2.sh
+# The disks (an EFI system partition may hold stage 2) are there once udev has settled. The network is wanted and not
+# waited for: only the remote source needs it, and it waits by itself.
+After=systemd-udev-trigger.service systemd-udev-settle.service systemd-modules-load.service
+Wants=network-online.target systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the push source waits for whoever sends the file
+TimeoutStartSec=infinity
+ExecStart=/bin/sh /usr/lib/factory/stage2.sh
+
+[Install]
+WantedBy=multi-user.target

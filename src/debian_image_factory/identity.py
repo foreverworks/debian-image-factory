@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import input_lock
 from input_lock import JsonValue, Lock, Package, Value
 
-from . import ENGINE
+from . import ENGINE, stagetable
 from .definition import Definition, Param
 from .lockrules import RESERVED, image_entries, module_of
 
@@ -127,10 +127,11 @@ def recipe(
     """The recipe (DESIGN 7.1): every setting and file that decides the bytes, nothing about Renovate.
 
     `files` is the image's own referenced files; `params` the parameters it reads; `baseline` the
-    lock's baseline snapshot (entered only when the image's apt sources point at it)."""
+    lock's baseline snapshot (entered only when the image's apt sources point at it). An image with a
+    [stages] table has it here too, with the revision of the code that splits by it."""
     spec = definition.images[image]
     debian = definition.debian
-    return {
+    the_recipe: dict[str, JsonValue] = {
         "engine": ENGINE,
         "tools": [list(tool) for tool in sorted(set(tools))],
         "kind": {"kind": spec.kind, spec.kind: dict(spec.kind_table)},
@@ -146,6 +147,22 @@ def recipe(
         },
         "baseline": baseline if spec.apt_sources != "live" else None,
     }
+    stages = definition.stages.get(image)
+    if stages is not None:  # no key at all without a table: such an image keeps the identity it had
+        table = json_of(stagetable.canonical(stages))
+        the_recipe["stages"] = {"revision": stagetable.REVISION, "table": table}
+    return the_recipe
+
+
+def json_of(value: object) -> JsonValue:
+    """Plain JSON data as such for the type checker. Raises TypeError for anything else."""
+    if value is None or isinstance(value, str | bool | int | float):
+        return value
+    if isinstance(value, list):
+        return [json_of(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): json_of(item) for key, item in value.items()}
+    raise TypeError(f"{type(value).__name__} is not JSON data")
 
 
 def image_inputs(

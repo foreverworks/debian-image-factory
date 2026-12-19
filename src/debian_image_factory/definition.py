@@ -8,12 +8,12 @@ is the edge's question (`files.py`).
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from input_lock import JsonValue
 
-from . import filemodule, nodejs, vendordeb
+from . import filemodule, nodejs, stagetable, vendordeb
 
 SCHEMA: Final = 1
 
@@ -77,7 +77,7 @@ PACKAGE: Final = re.compile(r"[a-z0-9][a-z0-9+.-]*[a-z0-9+]")
 """A Debian package name. A trailing `-` is refused: apt would read `name-` as "remove name"."""
 KERNEL: Final = re.compile(r"linux-image-.*")
 IMAGE_KEYS: Final = frozenset(("kind", "parent", "packages", "files", "hooks", "apt_sources", "compression"))
-TOP_LEVEL: Final = frozenset(("schema", "debian", "params", "modules", "images", "checks"))
+TOP_LEVEL: Final = frozenset(("schema", "debian", "params", "modules", "images", "stages", "checks"))
 
 type Param = str | int | bool
 
@@ -126,6 +126,8 @@ class Definition:
     modules: Mapping[str, Module]
     images: Mapping[str, Image]
     checks: Mapping[str, tuple[str, ...]]
+    stages: Mapping[str, stagetable.Stages] = field(default_factory=dict)
+    """The installer images built in two stages, each with its [stages.<image>] table (DESIGN 8.1)."""
 
 
 # ---- reading TOML into checked values ---------------------------------------------------------
@@ -362,6 +364,26 @@ def parse_checks(
     return checks
 
 
+def parse_stages(
+    data: Mapping[str, JsonValue], images: Mapping[str, Image], found: list[str]
+) -> dict[str, stagetable.Stages]:
+    """The [stages.<image>] tables. Only an installer has one, and it has no children: what a child would add
+    belongs to one of the stages, and its parent is already split."""
+    stages: dict[str, stagetable.Stages] = {}
+    for name, raw in table(data, "stages", "", found).items():
+        where = f"stages.{name}"
+        image = images.get(name)
+        if image is None:
+            found.append(f"{where}: not an image")
+        elif image.kind != "installer":
+            found.append(f"{where}: only an installer is built in stages, and {name} is an {image.kind} image")
+        below = sorted(one.name for one in images.values() if one.parent == name)
+        if below:
+            found.append(f"{where}: an image in stages is no parent, and {', '.join(below)} derives from it")
+        stages[name] = stagetable.read(raw, where, found)
+    return stages
+
+
 def parse(text_: str) -> Definition:
     """The definition in `text_`, checked. Raises DefinitionError naming every problem."""
     try:
@@ -394,9 +416,10 @@ def parse(text_: str) -> Definition:
     if not found:
         found.extend(tree_problems(images))
     checks = parse_checks(data, images, found)
+    stages = parse_stages(data, images, found)
     if found:
         raise DefinitionError("\n".join(found))
-    return Definition(SCHEMA, debian, params, modules, images, checks)
+    return Definition(SCHEMA, debian, params, modules, images, checks, stages)
 
 
 # ---- questions the plan asks ------------------------------------------------------------------

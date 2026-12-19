@@ -1,9 +1,11 @@
-"""Reading a squashfs 4.0 image with the standard library alone: the edge of the file checks of an Incus image.
+"""Reading a squashfs 4.0 image with the standard library: the edge of the file checks of an Incus image and of
+an installer's second stage.
 
 The reader takes a binary file handle (seekable) and walks the image the way the kernel does: the superblock,
 the inode table, the directory table, the fragment table, the id table and the xattr table, all little endian.
-Only gzip (zlib) compression is read; any other compressor, a bad magic, another version, a table outside
-the file or a block that does not decode raises SquashfsError, never IndexError or struct.error.
+gzip (zlib) and zstd compression are read (zstd through the `zstd` command, `zstd.py`); any other compressor, a bad
+magic, another version, a table outside the file or a block that does not decode raises SquashfsError, never
+IndexError or struct.error.
 
 Memory stays bounded: metadata is read one 8 KiB block at a time (a few are cached), a file's data one block
 at a time, split into CHUNK-sized pieces, and a hole of zeros is never held whole.
@@ -18,6 +20,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import IO, Final, Literal
+
+from . import zstd
 
 MAGIC: Final = 0x73717368
 """`hsqs`, the first four bytes of an image."""
@@ -37,6 +41,7 @@ CACHED_BLOCKS: Final = 64
 CACHED_FRAGMENTS: Final = 4
 
 GZIP: Final = 1
+ZSTD: Final = 6
 COMPRESSORS: Final = {1: "gzip", 2: "lzma", 3: "lzo", 4: "xz", 5: "lz4", 6: "zstd"}
 
 type Kind = Literal["file", "dir", "symlink", "char", "block", "fifo", "socket"]
@@ -178,6 +183,16 @@ def inflate(data: bytes, limit: int, what: str) -> bytes:
     return out
 
 
+def decode(data: bytes, limit: int, what: str, compression: int) -> bytes:
+    """Decode one compressed block, of at most `limit` bytes once decoded."""
+    if compression == GZIP:
+        return inflate(data, limit, what)
+    try:
+        return zstd.decompress(data, limit)
+    except zstd.ZstdError as error:
+        raise SquashfsError(f"{what} does not decompress: {error}") from error
+
+
 def data_length(handle: IO[bytes]) -> int:
     return handle.seek(0, 2)
 
@@ -208,9 +223,9 @@ def parse_superblock(raw: bytes) -> Superblock:
         raise SquashfsError("not a squashfs image: bad magic")
     if (major, minor) != (4, 0):
         raise SquashfsError(f"unsupported squashfs version {major}.{minor}: only 4.0 is read")
-    if compression != GZIP:
+    if compression not in (GZIP, ZSTD):
         name = COMPRESSORS.get(compression, "unknown")
-        raise SquashfsError(f"unsupported squashfs compressor {name} (id {compression}): only gzip is read")
+        raise SquashfsError(f"unsupported squashfs compressor {name} (id {compression}): only gzip and zstd are read")
     if not 4096 <= block_size <= 1 << 20 or block_size != 1 << block_log:
         raise SquashfsError(f"bad squashfs block size {block_size} (log {block_log})")
     return Superblock(
@@ -232,7 +247,7 @@ def parse_superblock(raw: bytes) -> Superblock:
     )
 
 
-def metadata_block(handle: IO[bytes], offset: int, end: int, length: int) -> tuple[bytes, int]:
+def metadata_block(handle: IO[bytes], offset: int, end: int, length: int, compression: int = GZIP) -> tuple[bytes, int]:
     """One metadata block at `offset`, decoded, and the offset of the block after it."""
     if offset + 2 > end:
         raise SquashfsError(f"metadata block at offset {offset} is outside its table")
@@ -243,14 +258,14 @@ def metadata_block(handle: IO[bytes], offset: int, end: int, length: int) -> tup
     raw = read_at(handle, offset + 2, size, length)
     if header & UNCOMPRESSED_METADATA:
         return raw, offset + 2 + size
-    return inflate(raw, METADATA_SIZE, f"metadata block at offset {offset}"), offset + 2 + size
+    return decode(raw, METADATA_SIZE, f"metadata block at offset {offset}", compression), offset + 2 + size
 
 
 def block_at(image: Image, offset: int, end: int) -> tuple[bytes, int]:
     cached = image.blocks.get(offset)
     if cached is not None:
         return cached
-    block = metadata_block(image.handle, offset, end, image.length)
+    block = metadata_block(image.handle, offset, end, image.length, image.superblock.compression)
     if len(image.blocks) >= CACHED_BLOCKS:
         image.blocks.clear()
     image.blocks[offset] = block
@@ -286,12 +301,12 @@ def table_pointers(image_handle: IO[bytes], start: int, count: int, length: int,
 
 
 def read_table(
-    handle: IO[bytes], pointers: tuple[int, ...], count: int, item: int, length: int, what: str
+    handle: IO[bytes], pointers: tuple[int, ...], count: int, item: int, length: int, what: str, compression: int
 ) -> Iterator[bytes]:
     """Each of `count` items of `item` bytes from the metadata blocks `pointers` name (all full but the last)."""
     per_block = METADATA_SIZE // item
     for number, pointer in enumerate(pointers):
-        block, _ = metadata_block(handle, pointer, length, length)
+        block, _ = metadata_block(handle, pointer, length, length, compression)
         want = min(per_block, count - number * per_block) * item
         if len(block) < want:
             raise SquashfsError(f"the {what} table is short")
@@ -338,7 +353,8 @@ def open_image(handle: IO[bytes]) -> Image:
 
     id_pointers = table_pointers(handle, superblock.id_table, -(-superblock.ids // 2048), length, "id")
     ids = tuple(
-        struct.unpack("<I", item)[0] for item in read_table(handle, id_pointers, superblock.ids, 4, length, "id")
+        struct.unpack("<I", item)[0]
+        for item in read_table(handle, id_pointers, superblock.ids, 4, length, "id", superblock.compression)
     )
     fragment_index: tuple[int, ...] = ()
     if superblock.fragments:
@@ -361,7 +377,7 @@ def xattrs_of(image: Image, index: int) -> tuple[tuple[str, bytes], ...]:
         raise SquashfsError(f"xattr index {index} is outside the xattr table")
     handle, length = image.handle, image.length
     pointer = image.xattr_index[index // 512]
-    block, _ = metadata_block(handle, pointer, length, length)
+    block, _ = metadata_block(handle, pointer, length, length, image.superblock.compression)
     start = index % 512 * 16
     if len(block) < start + 16:
         raise SquashfsError("the xattr id table is short")
@@ -563,7 +579,8 @@ def fragment_block(image: Image, number: int) -> bytes:
     if size == 0 or size > block_size:
         raise SquashfsError(f"fragment {number} has a bad size {size}")
     raw = read_at(image.handle, start, size, image.length)
-    data = raw if word & UNCOMPRESSED_BLOCK else inflate(raw, block_size, f"fragment {number}")
+    compression = image.superblock.compression
+    data = raw if word & UNCOMPRESSED_BLOCK else decode(raw, block_size, f"fragment {number}", compression)
     if len(image.fragments) >= CACHED_FRAGMENTS:
         image.fragments.clear()
     image.fragments[number] = data
@@ -600,7 +617,9 @@ def read_data(image: Image, entry: Entry) -> Iterator[bytes]:
             yield from holes(want)
         else:
             raw = read_at(image.handle, position, size, image.length)
-            data = raw if word & UNCOMPRESSED_BLOCK else inflate(raw, want, f"{entry.path}: data block")
+            data = raw
+            if not word & UNCOMPRESSED_BLOCK:
+                data = decode(raw, want, f"{entry.path}: data block", image.superblock.compression)
             if len(data) != want:
                 raise SquashfsError(f"{entry.path}: a data block holds {len(data)} bytes, not {want}")
             yield from pieces(data)

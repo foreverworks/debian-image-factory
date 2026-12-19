@@ -349,11 +349,15 @@ def release_by_tag(client: Client) -> Release | None:
         raise GitHubError(f"{client.name}: reading the release: {error}") from None
 
 
-def create_release(client: Client) -> Release:
+def create_release(client: Client, *, latest: bool = True) -> Release:
     """Create the release of the client's tag (named like it, not a draft, not a prerelease). A tag the
-    repository does not have yet is created by GitHub at the default branch's head."""
+    repository does not have yet is created by GitHub at the default branch's head. Without `latest` the
+    release never becomes the one the repository shows as its latest."""
     tag = client.target.tag
-    document = json.dumps({"tag_name": tag, "name": tag, "draft": False, "prerelease": False}).encode()
+    fields: dict[str, object] = {"tag_name": tag, "name": tag, "draft": False, "prerelease": False}
+    if not latest:
+        fields["make_latest"] = "false"
+    document = json.dumps(fields).encode()
     response = _call(
         client, "POST", repo_url(client, "releases"), headers={"Content-Type": "application/json"}, body=document
     )

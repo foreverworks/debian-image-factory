@@ -5,7 +5,9 @@ QEMU boots the exact artifact inside the boot checks' container image (`builder/
 harness never changes the artifact. The guest reports through two systemd credentials passed as SMBIOS
 type 11 OEM strings: an extra unit, `factory-report.service`, that waits for the boot to finish and writes
 one `FACTORY-REPORT` line to a second serial port, apart from the console, before powering off, and a drop-in that makes
-`multi-user.target` want it. Everything here is text and argument lists: the QEMU command lines, the
+`multi-user.target` want it. A kit in two stages gets its stage 2 as whoever boots it would push it: the RAM disk
+QEMU loads is stage 1 followed by a second archive holding the squashfs, and a third credential is the unit that
+moves it where the mount script waits. Everything here is text and argument lists: the QEMU command lines, the
 credentials, the OS disk's GPT layout and embedded grub.cfg, the script the container runs, and the
 reading of the serial log into results. `vmrun` runs it.
 """
@@ -17,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from .kit import Stages
 from .model import INSTALLER_BOOT, OS_BOOT, TWO_CLONES, Result, result, split
 
 REPORT_UNIT_NAME: Final = "factory-report.service"
@@ -32,17 +35,38 @@ SECTOR: Final = 512
 ESP_MIB: Final = 64
 """The scratch disk's EFI system partition: room for one standalone GRUB image, and FAT32's minimum."""
 
-REPORT_SCRIPT: Final = (
-    "state=$(systemctl is-system-running --wait); "
-    "kernel=$(uname -r); "
-    "machine=$(cat /etc/machine-id 2>/dev/null || echo none); "
-    "if ls /etc/ssh/ssh_host_*_key.pub >/dev/null 2>&1; "
-    "then ssh=$(cat /etc/ssh/ssh_host_*_key.pub | sort | sha256sum | cut -d ' ' -f 1); "
-    "else ssh=none; fi; "
-    f"{{ echo; echo {REPORT_MARKER} kernel=$kernel machine-id=$machine ssh=$ssh state=${{state:-unknown}}; }} "
-    f"> {SERIAL}; "
-    "systemctl --no-block poweroff"
-)
+STAGE2_MARKER: Final = "/run/factory/stage2.done"
+"""Where the mount script writes the digest of the stage 2 it mounted."""
+
+
+def stage_script(stages: Stages | None) -> tuple[str, str]:
+    """What the report adds for a kit in two stages: the lines that find it out, and the fields of the report."""
+    if stages is None:
+        return "", ""
+    probe = "tool=none; "
+    if stages.probe is not None:
+        probe = f"if /{stages.probe} --version >/dev/null 2>&1; then tool=ok; else tool=exit-$?; fi; "
+    return f"stage2=$(cat {STAGE2_MARKER} 2>/dev/null || echo none); {probe}", " stage2=$stage2 tool=$tool"
+
+
+def report_script(stages: Stages | None = None) -> str:
+    find, fields = stage_script(stages)
+    return (
+        "state=$(systemctl is-system-running --wait); "
+        "kernel=$(uname -r); "
+        "machine=$(cat /etc/machine-id 2>/dev/null || echo none); "
+        "if ls /etc/ssh/ssh_host_*_key.pub >/dev/null 2>&1; "
+        "then ssh=$(cat /etc/ssh/ssh_host_*_key.pub | sort | sha256sum | cut -d ' ' -f 1); "
+        "else ssh=none; fi; "
+        f"{find}"
+        f"{{ echo; echo {REPORT_MARKER} kernel=$kernel machine-id=$machine ssh=$ssh "
+        f"state=${{state:-unknown}}{fields}; }} "
+        f"> {SERIAL}; "
+        "systemctl --no-block poweroff"
+    )
+
+
+REPORT_SCRIPT: Final = report_script()
 """What the report unit runs: wait until the boot is over (`running`, or `degraded` when a unit failed), then
 one line with the running kernel, the machine ID, the sha256 of the sorted SSH host public keys (`none`
 without any) and the state, on the serial port, and power off."""
@@ -56,13 +80,17 @@ def unit_quoted(script: str) -> str:
     return '"' + script.replace("%", "%%").replace("$", "$$") + '"'
 
 
-REPORT_UNIT: Final = f"""[Unit]
+def report_unit(stages: Stages | None = None) -> str:
+    return f"""[Unit]
 Description=Report this boot to the factory's boot check
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c {unit_quoted(REPORT_SCRIPT)}
+ExecStart=/bin/sh -c {unit_quoted(report_script(stages))}
 """
+
+
+REPORT_UNIT: Final = report_unit()
 """`Type=simple`, not oneshot: a oneshot's start job would keep the boot from finishing, and the script waits
 for exactly that."""
 
@@ -70,11 +98,29 @@ TARGET_DROPIN: Final = f"""[Unit]
 Wants={REPORT_UNIT_NAME}
 """
 
-CREDENTIALS: Final = (
-    (f"systemd.extra-unit.{REPORT_UNIT_NAME}", REPORT_UNIT),
-    ("systemd.unit-dropin.multi-user.target", TARGET_DROPIN),
-)
-"""The two systemd credentials (systemd.system-credentials(7)), by name and value."""
+PUSH_UNIT_NAME: Final = "factory-push.service"
+PUSHED: Final = "factory-pushed.squashfs"
+"""Where the harness puts stage 2 in the RAM disk it boots, at the top of the root."""
+PUSH_UNIT: Final = f"""[Unit]
+Description=Hand the second stage to the mount script, as whoever boots the installer would
+
+[Service]
+Type=oneshot
+ExecStart=/bin/mkdir -p /run/factory
+ExecStart=/bin/mv /{PUSHED} /run/factory/stage2.squashfs.part
+ExecStart=/bin/mv /run/factory/stage2.squashfs.part /run/factory/stage2.squashfs
+"""
+
+
+def credentials(stages: Stages | None = None) -> tuple[tuple[str, str], ...]:
+    """The systemd credentials (systemd.system-credentials(7)), by name and value: the report unit and what wants
+    it, and for a kit in two stages the unit that pushes stage 2."""
+    report = (f"systemd.extra-unit.{REPORT_UNIT_NAME}", report_unit(stages))
+    target = "systemd.unit-dropin.multi-user.target"
+    if stages is None:
+        return report, (target, TARGET_DROPIN)
+    wants = f"{TARGET_DROPIN}Wants={PUSH_UNIT_NAME}\n"
+    return report, (f"systemd.extra-unit.{PUSH_UNIT_NAME}", PUSH_UNIT), (target, wants)
 
 
 def smbios_string(name: str, value: str) -> str:
@@ -83,9 +129,11 @@ def smbios_string(name: str, value: str) -> str:
     return f"io.systemd.credential.binary:{name}={base64.b64encode(value.encode()).decode()}"
 
 
-def credential_files() -> list[tuple[str, str]]:
+def credential_files(stages: Stages | None = None) -> list[tuple[str, str]]:
     """(file name, content) for each credential: QEMU reads each OEM string from its file (`path=`)."""
-    return [(f"credential-{n}.txt", smbios_string(name, value)) for n, (name, value) in enumerate(CREDENTIALS, 1)]
+    return [
+        (f"credential-{n}.txt", smbios_string(name, value)) for n, (name, value) in enumerate(credentials(stages), 1)
+    ]
 
 
 # ---- QEMU ----------------------------------------------------------------------------------------------
@@ -156,6 +204,11 @@ def installer_memory_mib(initrd_size: int) -> int:
     """Room for the compressed initrd, the system it unpacks into RAM (gzip of a root is about a third of
     it) and the system running."""
     return 1024 + math.ceil(initrd_size * 5 / MIB)
+
+
+def staged_memory_mib(initrd_size: int, stage2_size: int) -> int:
+    """Room for stage 1 as above, and for stage 2 in /run, whose tmpfs systemd caps at a fifth of the memory."""
+    return installer_memory_mib(initrd_size) + math.ceil(stage2_size * 8 / MIB)
 
 
 OS_MEMORY_MIB: Final = 1536
@@ -250,11 +303,11 @@ def shell_quote(text: str) -> str:
     return text if re.fullmatch(r"[A-Za-z0-9_./:=,+@-]+", text) else "'" + text.replace("'", "'\\''") + "'"
 
 
-def installer_script(machine: Machine, count: int, timeout_s: int) -> str:
-    """Boot the kit (its two files in WORK) `count` times at once."""
-    credentials = [f"{WORK}/{name}" for name, _ in credential_files()]
+def installer_script(machine: Machine, count: int, timeout_s: int, stages: Stages | None = None) -> str:
+    """Boot the kit (its kernel and the RAM disk in WORK) `count` times at once."""
+    paths = [f"{WORK}/{name}" for name, _ in credential_files(stages)]
     commands = [
-        installer_args(machine, f"{WORK}/vmlinuz", f"{WORK}/initrd.img", serial_log(n), report_log(n), credentials)
+        installer_args(machine, f"{WORK}/vmlinuz", f"{WORK}/initrd.img", serial_log(n), report_log(n), paths)
         for n in range(1, count + 1)
     ]
     return "set -eu\n" + boots_script(commands, timeout_s)
@@ -266,7 +319,7 @@ def os_script(machine: Machine, layout: Layout, count: int, timeout_s: int) -> s
     The root is unpacked without device nodes, which a user namespace cannot make and the booted system
     gets from devtmpfs. GRUB is the OS's own: `grub-mkstandalone` runs in a chroot of the unpacked root and
     its output and the config it read are removed before the ext4 image is made from the tree."""
-    credentials = [f"{WORK}/{name}" for name, _ in credential_files()]
+    paths = [f"{WORK}/{name}" for name, _ in credential_files()]
     root = f"{SCRATCH}/root"
     prepare = f"""set -eu
 mkdir -p {root}
@@ -295,7 +348,7 @@ rm -f {SCRATCH}/esp.img {SCRATCH}/root.img
         for n in range(1, count + 1)
     )
     commands = [
-        os_args(machine, f"{SCRATCH}/disk-{n}.img", f"{SCRATCH}/vars-{n}.fd", serial_log(n), report_log(n), credentials)
+        os_args(machine, f"{SCRATCH}/disk-{n}.img", f"{SCRATCH}/vars-{n}.fd", serial_log(n), report_log(n), paths)
         for n in range(1, count + 1)
     ]
     return prepare + copies + f"rm -f {SCRATCH}/disk.img\n" + boots_script(commands, timeout_s)
@@ -305,6 +358,7 @@ rm -f {SCRATCH}/esp.img {SCRATCH}/root.img
 
 REPORT_LINE: Final = re.compile(
     rf"{REPORT_MARKER} kernel=(?P<kernel>\S+) machine-id=(?P<machine_id>\S*) ssh=(?P<ssh>\S+) state=(?P<state>\S*)"
+    r"(?: stage2=(?P<stage2>\S+) tool=(?P<tool>\S+))?"
 )
 ESCAPES: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]")
 TAIL_LINES: Final = 8
@@ -318,6 +372,10 @@ class Report:
     ssh: str
     """The sha256 of the sorted host public keys, or `none`."""
     state: str
+    stage2: str | None = None
+    """The digest of the stage 2 that is mounted, or `none`; None in the report of a system in one piece."""
+    tool: str | None = None
+    """`ok` when the program only stage 2 has ran, `exit-<status>` when it did not, `none` when there is none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,7 +393,7 @@ def parse_report(serial: str) -> Report | None:
     if not found:
         return None
     last = found[-1]
-    return Report(last["kernel"], last["machine_id"], last["ssh"], last["state"])
+    return Report(last["kernel"], last["machine_id"], last["ssh"], last["state"], last["stage2"], last["tool"])
 
 
 def tail(serial: str, lines: int = TAIL_LINES) -> str:
@@ -382,16 +440,35 @@ REPORTED: Final = "report-arrived"
 NO_IDENTITY: Final = ("", "uninitialized", "none")
 
 
-def installer_boot(kit_kernel: str | None, kit_problems: Sequence[str], boot: Boot, artifact_name: str) -> Result:
-    """`installer-boot`: the kit is what its kit.json says, it boots from RAM to the report, and the running
-    kernel is the one kit.json names."""
+def stage_results(report: Report, stages: Stages) -> tuple[list[str], list[str], list[str]]:
+    """(passed, warned, failed) for a kit in two stages: stage 1 checked and mounted the kit's stage 2, and a
+    program only stage 2 has runs."""
+    mounted = [] if report.stage2 == stages.sha256 else [f"the mounted stage 2 is {report.stage2}, not {stages.sha256}"]
+    passed, failed = split("stage-2-is-mounted", mounted)
+    if stages.probe is None:
+        return passed, ["stage-2-tool-runs: stage2.required.paths names no program, so none was run"], failed
+    ran = [] if report.tool == "ok" else [f"/{stages.probe} --version: {report.tool}"]
+    ok, bad = split("stage-2-tool-runs", ran)
+    return [*passed, *ok], [], [*failed, *bad]
+
+
+def installer_boot(
+    kit_kernel: str | None,
+    kit_problems: Sequence[str],
+    boot: Boot,
+    artifact_name: str,
+    stages: Stages | None = None,
+) -> Result:
+    """`installer-boot`: the kit is what its kit.json says, it boots from RAM to the report, the running kernel
+    is the one kit.json names and, for a kit in two stages, the second is mounted and works."""
     ok_kit, bad_kit = split("kit-json-matches-files", list(kit_problems))
     if boot.report is None:
         return result(INSTALLER_BOOT, ok_kit, failed=[*bad_kit, unreported(REPORTED, boot, artifact_name, 1)])
     running = boot.report.kernel
     kernel_problems = [] if running == kit_kernel else [f"the running kernel is {running}, kit.json names {kit_kernel}"]
     ok_kernel, bad_kernel = split("running-kernel-is-the-kit-kernel", kernel_problems)
-    return result(INSTALLER_BOOT, [*ok_kit, REPORTED, *ok_kernel], failed=[*bad_kit, *bad_kernel])
+    passed, warned, failed = stage_results(boot.report, stages) if stages is not None else ([], [], [])
+    return result(INSTALLER_BOOT, [*ok_kit, REPORTED, *ok_kernel, *passed], warned, [*bad_kit, *bad_kernel, *failed])
 
 
 def os_boot(installed_kernel: str | Sequence[str], wants_ssh: bool, boot: Boot, artifact_name: str) -> Result:

@@ -71,6 +71,7 @@ static() {
     if [ "${#shell_scripts[@]}" -gt 0 ]; then
         tool shellcheck "${shell_scripts[@]}"
     fi
+    tool shellcheck src/debian_image_factory/build/stage2/stage2.sh
     echo "== shellcheck: the run steps of the Action and the nightly workflow"
     # each step's script is written to its own file; a step that puts a ${{ }} expression into its script fails here
     python3 scripts/action-support shell dist/action-shell action.yml .github/workflows/nightly.yml

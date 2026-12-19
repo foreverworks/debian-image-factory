@@ -10,7 +10,8 @@ three ways:
 - the image carries its own apt sources (`apt_sources`: live, or pinned to the baseline snapshot), written
   where core writes them and replacing whatever the parent had; the build snapshot never appears there.
 - the root ends as a booting root (`boot.boot_lines`) and is packed whole: an os image as one root
-  filesystem tarball (`layer.py pack --full`), an installer as its kit (`initrd.py kit`).
+  filesystem tarball (`layer.py pack --full`), an installer as its kit (`initrd.py kit`), or, when the
+  definition has a `[stages]` table for it, as a kit in two stages (`stages.py`).
 
 A kernel package's postinst (initramfs-tools writing `/boot/initrd.img-<kver>`) runs in the chroot with
 proc and the minimal /dev that `oci.mount_lines` gives it.
@@ -29,6 +30,10 @@ ROOTFS: Final = f"{core.WORK}/os.tar.gz"
 """What an os build leaves in the work directory: the whole root filesystem."""
 KIT: Final = f"{core.WORK}/kit.tar"
 """What an installer build leaves in the work directory: the kit."""
+STAGES_PROGRAM: Final = f"{core.WORK}/stages"
+"""The directory of the program that packs an installer in two stages (`stages.PROGRAM_FILES`)."""
+STAGES_TABLE: Final = f"{core.WORK}/stages.json"
+"""The image's [stages] table, in its canonical form."""
 KINDS: Final = ("installer", "os")
 
 
@@ -73,6 +78,16 @@ def installer_pack_lines(image: str, source_date_epoch: int, owner: str | None) 
     ]
 
 
+def staged_pack_lines(image: str, source_date_epoch: int, owner: str | None) -> list[str]:
+    """The root as a kit in two stages: kit.json, the kernel, stage 1 as its initrd and stage 2 as a squashfs."""
+    return [
+        "# the kit in two stages: kit.json, the kernel, a small initrd, and the rest of the root as a squashfs",
+        f'python3 -I -B {STAGES_PROGRAM} --root "$root" --state {oci.STATE} --epoch {int(source_date_epoch)}'
+        f" --image {shlex.quote(image)} --table {STAGES_TABLE} --out {KIT} --status-out {oci.STATUS}",
+        *handed_back((KIT, oci.STATUS), owner),
+    ]
+
+
 def build_script(
     *,
     kind: str,
@@ -85,20 +100,24 @@ def build_script(
     module_lines: Sequence[str],
     hooks: Sequence[str],
     debs: Sequence[str] = (),
+    staged: bool = False,
 ) -> str:
     """The builder's entry point for one installer or os image built on a `parent_kind` parent (core, or
     one of its own kind). The arguments are `oci.build_script`'s (`debs`: the builder paths of the
-    image's vendor .deb files); `image` names the kit's image."""
+    image's vendor .deb files); `image` names the kit's image. `staged` packs an installer in two stages."""
     if kind not in KINDS:
         raise ValueError(f"{kind!r} is not a kind this script builds ({', '.join(KINDS)})")
     if parent_kind not in ("core", kind):
         raise ValueError(f"an {kind} image is built on core or another {kind} image, not on {parent_kind}")
+    if staged and kind != "installer":
+        raise ValueError(f"only an installer is built in stages, not an {kind} image")
     unpack = unpack_kit_lines() if parent_kind == "installer" else oci.unpack_lines(1, source_date_epoch)
-    pack = (
-        os_pack_lines(source_date_epoch, owner)
-        if kind == "os"
-        else installer_pack_lines(image, source_date_epoch, owner)
-    )
+    if kind == "os":
+        pack = os_pack_lines(source_date_epoch, owner)
+    elif staged:
+        pack = staged_pack_lines(image, source_date_epoch, owner)
+    else:
+        pack = installer_pack_lines(image, source_date_epoch, owner)
     lines = [
         *oci.prologue_lines(source_date_epoch, mirror=bool(request or debs)),
         *unpack,

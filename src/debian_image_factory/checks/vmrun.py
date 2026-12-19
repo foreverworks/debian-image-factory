@@ -23,9 +23,10 @@ from pathlib import Path
 from typing import Final
 
 from .. import tools
+from ..build import initrd
 from . import vm
 from .dockerio import LimitedRunner, run_docker_limited
-from .kit import INITRD, VMLINUZ
+from .kit import INITRD, STAGE1, STAGE2, VMLINUZ, Stages, read_kit
 
 CHUNK: Final = 1024 * 1024
 BLOCK: Final = 4096
@@ -144,10 +145,10 @@ def run_boots(
     return boots
 
 
-def work_dir(beside: Path) -> Path:
+def work_dir(beside: Path, stages: Stages | None = None) -> Path:
     """A scratch directory beside the artifact, with the credentials the guest reads."""
     work = Path(tempfile.mkdtemp(prefix=".boot-", dir=beside.parent))
-    for file_name, content in vm.credential_files():
+    for file_name, content in vm.credential_files(stages):
         (work / file_name).write_text(content)
     return work
 
@@ -163,23 +164,58 @@ def accel_and_limit(machine: Vm) -> tuple[bool, vm.Accel, int]:
     return kvm, "kvm" if kvm else "tcg", machine.kvm_timeout_s if kvm else machine.tcg_timeout_s
 
 
+def append_push(ram_disk: Path, stage2: Path) -> None:
+    """Add to stage 1 a second newc archive, which the kernel unpacks over the first: stage 2 where the push unit
+    takes it from, and the line that makes the mount script wait for a push instead of looking for a disk or a
+    network first. Archives start at a multiple of four bytes, and zeros between them are skipped."""
+    sources = b"push\n"
+    with ram_disk.open("ab") as out, stage2.open("rb") as squashfs:
+        out.write(b"\0" * initrd.pad(out.tell()))
+        for number, (name, size) in enumerate(
+            ((b"etc/factory/stage2.sources", len(sources)), (vm.PUSHED.encode(), stage2.stat().st_size)), 1
+        ):
+            out.write(
+                initrd.header(name, ino=number, mode=0o100644, uid=0, gid=0, nlink=1, mtime=0, size=size, rdev=(0, 0))
+            )
+            if number == 1:
+                out.write(sources)
+            else:
+                shutil.copyfileobj(squashfs, out, CHUNK)
+            out.write(b"\0" * initrd.pad(size))
+        out.write(
+            initrd.header(initrd.TRAILER.encode(), ino=0, mode=0, uid=0, gid=0, nlink=1, mtime=0, size=0, rdev=(0, 0))
+        )
+
+
 def boot_installer(kit: Path, count: int, machine: Vm = VM) -> list[vm.Boot] | Unready:
-    """Boot the kit `count` times at once from its own kernel and initrd."""
+    """Boot the kit `count` times at once from its own kernel and initrd. A kit in two stages boots its stage 1,
+    with stage 2 beside it in RAM for the mount script to check and mount."""
     problem = problem_with(machine)
     if problem is not None:
         return Unready(problem)
-    work = work_dir(kit)
     try:
+        stages = read_kit(kit).stages
+    except (OSError, tarfile.TarError) as error:
+        return Unready(f"the kit cannot be read: {error}", True)
+    work = work_dir(kit, stages)
+    try:
+        members = (
+            {VMLINUZ: VMLINUZ, INITRD: INITRD} if stages is None else {VMLINUZ: VMLINUZ, STAGE1: INITRD, STAGE2: STAGE2}
+        )
         with tarfile.open(kit, mode="r:") as archive:
-            for member in (VMLINUZ, INITRD):
+            for member, name in members.items():
                 source = archive.extractfile(member)
                 if source is None:
                     return Unready(f"the kit has no regular file {member}", True)
-                with source, (work / member).open("wb") as target:
+                with source, (work / name).open("wb") as target:
                     shutil.copyfileobj(source, target, CHUNK)
         kvm, accel, limit = accel_and_limit(machine)
-        size = (work / INITRD).stat().st_size
-        script = vm.installer_script(vm.Machine(accel, vm.installer_memory_mib(size)), count, limit)
+        memory = vm.installer_memory_mib((work / INITRD).stat().st_size)
+        if stages is not None:
+            memory = vm.staged_memory_mib((work / INITRD).stat().st_size, (work / STAGE2).stat().st_size)
+            append_push(work / INITRD, work / STAGE2)
+            (work / STAGE2).unlink()
+        script = vm.installer_script(vm.Machine(accel, memory), count, limit, stages)
         return run_boots(machine, work, [], script, count, limit, kvm)
     except (KeyError, tarfile.TarError) as error:
         return Unready(f"the kit cannot be read: {error}", True)

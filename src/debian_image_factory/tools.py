@@ -6,6 +6,7 @@ builder image (`scripts/builder tools`), so a changed snapshot shows up as a cha
 """
 
 import json
+from collections.abc import Sequence
 from importlib import resources
 from typing import Final
 
@@ -39,13 +40,18 @@ VM_IMAGE: Final = f"debian-image-factory-vm:{BUILDER_SNAPSHOT}"
 """The boot checks' image (QEMU, OVMF and the disk tools, `builder/vm.Dockerfile`), from the builder's base
 and snapshot: the tag `scripts/builder vm` gives it. It writes no artifact's bytes, so it enters no identity."""
 
+STAGE_TOOL_PACKAGES: Final = ("libzstd1", "zstd")
+"""What writes an installer's two stages besides the tools above (zstd itself, and the library mksquashfs
+compresses with). They are in the recipe of images with a `[stages]` table only, and a builder without them
+still builds every other image."""
+
 type Tool = tuple[str, str, str]
 """One installed package: name, version, architecture."""
 
 
-def parse_tools(data: object) -> tuple[Tool, ...]:
+def parse_tools(data: object, packages: Sequence[str] = TOOL_PACKAGES) -> tuple[Tool, ...]:
     """Check the JSON shape of a tools list: a sorted list of [name, version, architecture] strings
-    whose names are exactly TOOL_PACKAGES. Raises ValueError otherwise."""
+    whose names are exactly `packages`. Raises ValueError otherwise."""
     if not isinstance(data, list):
         raise ValueError("tools: expected a list")
     tools: list[Tool] = []
@@ -61,14 +67,22 @@ def parse_tools(data: object) -> tuple[Tool, ...]:
     if tools != sorted(tools):
         raise ValueError("tools: entries must be sorted")
     names = [name for name, _, _ in tools]
-    if sorted(names) != sorted(TOOL_PACKAGES):
-        missing = sorted(set(TOOL_PACKAGES) - set(names))
-        extra = sorted(set(names) - set(TOOL_PACKAGES))
+    if sorted(names) != sorted(packages):
+        missing = sorted(set(packages) - set(names))
+        extra = sorted(set(names) - set(packages))
         raise ValueError(f"tools: names must be exactly the tool packages (missing {missing}, unexpected {extra})")
     return tuple(tools)
 
 
+def packaged(name: str) -> str:
+    return resources.files("debian_image_factory").joinpath("builder", name).read_text(encoding="utf-8")
+
+
 def builder_tools() -> tuple[Tool, ...]:
     """The tool versions of the builder image this release pins, from the packaged builder/tools.json."""
-    text = resources.files("debian_image_factory").joinpath("builder", "tools.json").read_text(encoding="utf-8")
-    return parse_tools(json.loads(text))
+    return parse_tools(json.loads(packaged("tools.json")))
+
+
+def stage_tools() -> tuple[Tool, ...]:
+    """The same for the tools only an image in stages needs, from builder/stage-tools.json."""
+    return parse_tools(json.loads(packaged("stage-tools.json")), STAGE_TOOL_PACKAGES)

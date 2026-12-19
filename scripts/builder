@@ -3,6 +3,7 @@
 # boot checks' image (QEMU and OVMF) from the same base and snapshot.
 #   scripts/builder build [--tag TAG]   builds the image and prints its tag
 #   scripts/builder tools [--tag TAG]   prints [name, version, architecture] of the tools as JSON
+#   scripts/builder stage-tools [--tag TAG]   the same for the tools only an installer in two stages needs
 #   scripts/builder vm [--tag TAG]      builds the boot checks' image (builder/vm.Dockerfile) and prints its tag
 set -euo pipefail
 
@@ -12,9 +13,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # TOOL_PACKAGES in src/debian_image_factory/tools.py (a unit test keeps them equal).
 tool_packages=(mmdebstrap apt dpkg tar gzip cpio squashfs-tools python3 python3.13 python3.13-minimal
   libpython3.13-stdlib libpython3.13-minimal zlib1g liblzma5)
+# STAGE_TOOL_PACKAGES there: only an installer in two stages uses them.
+stage_tool_packages=(libzstd1 zstd)
 
 usage() {
-  echo "usage: scripts/builder build|tools|vm [--tag TAG]" >&2
+  echo "usage: scripts/builder build|tools|stage-tools|vm [--tag TAG]" >&2
   exit 2
 }
 
@@ -47,7 +50,8 @@ case "$command" in
       "$root/builder" >/dev/null
     echo "$tag"
     ;;
-  tools)
+  tools | stage-tools)
+    if [ "$command" = stage-tools ]; then tool_packages=("${stage_tool_packages[@]}"); fi
     docker run --rm "$tag" dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' "${tool_packages[@]}" |
       python3 -c '
 import json, sys

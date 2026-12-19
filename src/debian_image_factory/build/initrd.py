@@ -21,6 +21,9 @@ device nodes, fifos and symbolic links kept, extended attributes dropped (newc h
 symbolic link to `/sbin/init` (systemd), the first program the kernel runs from an initramfs. It is
 compressed with gzip level 9 with no name and a zero time stamp.
 
+An image with a `[stages]` table is packed by `stages.py` instead, as a kit of schema 2 whose `initrd.zst` is
+the same archive, of the first stage's paths, through `write_cpio` here.
+
 Reading: `members(path)` lists an initrd's members (`Member`: name, mode with the file type, owner, link
 count, mtime, size, inode, device numbers, link target and, on request, content); `read_kit(path)` checks a
 kit tarball's layout and returns its `kit.json`.
@@ -52,6 +55,11 @@ INIT_TARGET: Final = "/sbin/init"
 KIT_MEMBERS: Final = ("kit.json", "vmlinuz", "initrd.img")
 """The kit tarball's members, in their order."""
 KIT_SCHEMA: Final = 1
+STAGED_MEMBERS: Final = ("kit.json", "vmlinuz", "initrd.zst", "stage2.squashfs")
+"""The members of a kit in two stages (`build/stages.py` writes it)."""
+STAGED_SCHEMA: Final = 2
+MEMBERS_OF: Final = {KIT_SCHEMA: KIT_MEMBERS, STAGED_SCHEMA: STAGED_MEMBERS}
+"""A kit's members by the schema its kit.json names."""
 KERNEL_PREFIX: Final = "vmlinuz-"
 MAX_SIZE: Final = 0xFFFFFFFF
 """newc's size field has eight hexadecimal digits."""
@@ -230,20 +238,22 @@ def read_members(source: BinaryIO, *, contents: bool | Collection[str] = False) 
 
 
 def read_kit(path: str) -> dict[str, object]:
-    """The `kit.json` of the kit tarball at `path`, after checking the tarball holds exactly the three
-    regular files in order and that `vmlinuz` and `initrd.img` are the size and sha256 it names."""
+    """The `kit.json` of the kit tarball at `path`, after checking the tarball holds exactly the regular files of
+    its schema in order and that each file after kit.json is the size and sha256 it names."""
     with tarfile.open(path, mode="r:") as archive:
         found = archive.getmembers()
-        if [member.name for member in found] != list(KIT_MEMBERS) or not all(member.isfile() for member in found):
-            raise InitrdError(f"{path}: a kit holds the files {list(KIT_MEMBERS)}, not {[m.name for m in found]}")
+        names = tuple(member.name for member in found)
+        if names not in MEMBERS_OF.values() or not all(member.isfile() for member in found):
+            raise InitrdError(f"{path}: a kit holds the files {list(KIT_MEMBERS)}, not {list(names)}")
         handle = archive.extractfile(found[0])
         assert handle is not None  # a regular file always has content
         try:
             kit: object = json.loads(handle.read())
         except ValueError as error:
             raise InitrdError(f"{path}: kit.json is not JSON: {error}") from None
-        if not isinstance(kit, dict) or kit.get("schema") != KIT_SCHEMA or not isinstance(kit.get("files"), dict):
-            raise InitrdError(f"{path}: kit.json is not a schema {KIT_SCHEMA} kit")
+        schema = next(number for number, members in MEMBERS_OF.items() if members == names)
+        if not isinstance(kit, dict) or kit.get("schema") != schema or not isinstance(kit.get("files"), dict):
+            raise InitrdError(f"{path}: kit.json is not a schema {schema} kit")
         files: dict[str, object] = kit["files"]
         for member in found[1:]:
             stream = archive.extractfile(member)
@@ -523,10 +533,14 @@ def file_facts(path: str) -> dict[str, object]:
     return {"sha256": digest, "size": os.path.getsize(path)}
 
 
-def kit_json(image: str, kernel: str, vmlinuz: dict[str, object], initrd: dict[str, object]) -> bytes:
+def canonical_json(document: dict[str, object]) -> bytes:
     """Canonical JSON (sorted keys, no whitespace) and a newline."""
-    kit = {"schema": KIT_SCHEMA, "image": image, "kernel": kernel, "files": {"vmlinuz": vmlinuz, "initrd.img": initrd}}
-    return json.dumps(kit, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+    return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+
+
+def kit_json(image: str, kernel: str, vmlinuz: dict[str, object], initrd: dict[str, object]) -> bytes:
+    files = {"vmlinuz": vmlinuz, "initrd.img": initrd}
+    return canonical_json({"schema": KIT_SCHEMA, "image": image, "kernel": kernel, "files": files})
 
 
 def kit_member(name: str, size: int, epoch: int) -> tarfile.TarInfo:

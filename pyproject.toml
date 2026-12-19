@@ -22,7 +22,7 @@ debian-image-factory = "debian_image_factory.cli:main"
 version = { attr = "debian_image_factory.__version__" }
 
 [tool.setuptools.package-data]
-debian_image_factory = ["py.typed", "builder/*.json"]
+debian_image_factory = ["py.typed", "builder/*.json", "build/stage2/*"]
 
 [tool.mypy]
 python_version = "3.13"

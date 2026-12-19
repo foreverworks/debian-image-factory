@@ -236,7 +236,7 @@ class MalformedTest(unittest.TestCase):
 
     def test_other_compressors_are_refused_by_name(self) -> None:
         data = image("tree-gzip")
-        for number, name in ((2, "lzma"), (3, "lzo"), (4, "xz"), (5, "lz4"), (6, "zstd"), (9, "unknown")):
+        for number, name in ((2, "lzma"), (3, "lzo"), (4, "xz"), (5, "lz4"), (9, "unknown")):
             with self.subTest(name):
                 self.refused(patched(data, 20, "<H", number), name, "gzip")
 

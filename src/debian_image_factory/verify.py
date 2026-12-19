@@ -14,6 +14,8 @@ What passes:
 - its resolved dependencies name `lock.json` by sha256, equal to the sha256 of `--lock` when given;
 - there is exactly one SBOM, whose document namespace ends in the digest and whose `SPDXRef-Image`
   has the version `sha256:<digest>`;
+- an installer kit in two stages holds what its kit.json says, and each record names both stages (and the kernel)
+  by sha256 after the kit, so the stage 2 a machine fetches by itself is one the records cover;
 - with `--require-checks`, every check the definition requires for the image has a passing last result,
   by the rules of `published.decide`; without it the results present are listed.
 """
@@ -22,6 +24,7 @@ import contextlib
 import hashlib
 import os
 import re
+import tarfile
 import tempfile
 import urllib.error
 from collections.abc import Callable, Mapping, Sequence
@@ -48,6 +51,7 @@ from . import (
     registry,
     sign,
 )
+from .checks import kit
 
 BUILD_TYPE: Final = re.compile(re.escape(records.REPOSITORY) + r"/blob/v[0-9][0-9A-Za-z.+-]*/docs/build-type-v[12]\.md")
 """The `buildType` of any release of this factory, of either build type (v1 names one `buildSnapshot`, v2 a
@@ -338,6 +342,29 @@ def artifact_path(path: Path) -> Path:
     return path
 
 
+def stage_problems(path: Path, digest: str, lines: Sequence[str], where: str) -> list[str]:
+    """What is wrong with the files inside an installer kit in two stages, or with the subjects its provenance
+    and SBOM give them. Any other file has none: its digest says it all."""
+    try:
+        the_kit = kit.read_kit(path)
+    except (OSError, tarfile.TarError):
+        return []  # not a kit
+    if the_kit.stages is None:
+        return []
+    problems = [f"{where}: {one}" for one in the_kit.problems]
+    for line in lines:
+        try:
+            record = published.parse_envelope(line)
+        except published.RecordsError:
+            continue  # inspect names it
+        if record.predicate_type not in (PROVENANCE_PREDICATE, SPDX_PREDICATE):
+            continue
+        subjects = [(one.name, one.sha256) for one in record.subjects]
+        found = kit.subjects_problems(subjects, path.name, digest, the_kit)
+        problems += [f"{where}: {record.predicate_type}: {one}" for one in found]
+    return problems
+
+
 def file_subject(path: Path, label: str | None = None, digest: str | None = None) -> Subject:
     """A file artifact: its sha256, or for an Incus image (its metadata tarball, or its rootfs) the
     fingerprint of the two files. `label` is what to call it when its path is not (a pulled file); `digest`
@@ -360,6 +387,8 @@ def file_subject(path: Path, label: str | None = None, digest: str | None = None
     if name is not None and not digest.startswith(name.digest12):
         problems.append(f"{where}: its {what} is {digest}, which its name does not carry")
     lines, bad = local_records(path.parent, digest, where)
+    if path.suffix == ".tar":
+        problems += stage_problems(path, digest, lines, where)
     return Subject(where, digest, None, name, tuple(lines), tuple((*problems, *bad)))
 
 

@@ -800,7 +800,7 @@ def boot_outcome(
         return vm.two_clones(boots, artifact)
     if name == INSTALLER_BOOT:
         assert the_kit is not None
-        return vm.installer_boot(the_kit.kernel, the_kit.problems, boots[0], artifact)
+        return vm.installer_boot(the_kit.kernel, the_kit.problems, boots[0], artifact, the_kit.stages)
     installed = packages.installed(status)
     wants_ssh = not isinstance(installed, str) and any(p[0] == "openssh-server" for p in installed)
     kernels = facts.kernels if facts is not None else ()
@@ -844,7 +844,8 @@ def run_boot_kind_checks(
     outcomes: list[CheckOutcome] = []
     for name in names:
         if name == PACKAGE_SET:
-            outcomes.append(packages.package_set(status, entry["packages"]))
+            dropped = the_kit.stages.dropped if the_kit is not None and the_kit.stages is not None else ()
+            outcomes.append(packages.package_set(status, entry["packages"], dropped))
         elif name == NO_MACHINE_IDENTITY:
             outcomes.append(machine_identity.no_machine_identity(scanned.members, scanned.contents, scanned.key_files))
         elif name == SBOM_COMPLETE:

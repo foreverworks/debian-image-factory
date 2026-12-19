@@ -52,13 +52,14 @@ from .. import (
     replay,
     resolve,
     squashfs,
+    stagetable,
 )
 from .. import plan as plan_module
 from .. import tools as builder
 from ..checks import ancestry, kit, squashfs_scan, tarball
 from ..identity import FileFact
 from ..published import artifact_name, records_name_for
-from . import boot, booting, core, initrd, parents, schedule
+from . import boot, booting, core, initrd, parents, schedule, stages
 from . import incus as incus_build
 from . import oci as oci_build
 
@@ -98,18 +99,20 @@ def docker(*args: str) -> str:
     return done.stdout
 
 
-def open_builder(reference: str) -> Builder:
+def open_builder(reference: str, *, staged: bool = False) -> Builder:
     """The builder image, after checking that its byte-writing tools are exactly the ones this release
-    pins (tools.json): another version would write other bytes under the same identities."""
+    pins (tools.json): another version would write other bytes under the same identities. `staged` also checks
+    what only an installer in two stages needs (stage-tools.json)."""
+    names = [*builder.TOOL_PACKAGES, *(builder.STAGE_TOOL_PACKAGES if staged else ())]
     digest = docker("image", "inspect", "--format", "{{.Id}}", reference).strip()
     if not digest.startswith("sha256:"):
         raise commands.Failed(f"docker image inspect {reference}: unexpected image ID {digest!r}")
     listing = docker(
         "run", "--rm", "--network", "none", reference,
-        "dpkg-query", "-W", "-f", "${Package}\t${Version}\t${Architecture}\n", *builder.TOOL_PACKAGES,
+        "dpkg-query", "-W", "-f", "${Package}\t${Version}\t${Architecture}\n", *names,
     )  # fmt: skip
     found = sorted(tuple(line.split("\t")) for line in listing.splitlines() if line.strip())
-    expected = sorted(builder.builder_tools())
+    expected = sorted([*builder.builder_tools(), *(builder.stage_tools() if staged else ())])
     if found != expected:
         moved = sorted(set(map(str, found)) ^ set(map(str, expected)))
         raise commands.Failed(
@@ -272,6 +275,18 @@ def stage_run(
     (run / "build.env").write_text(input_lock.shell(pairs))
 
 
+def stage_program(work: Path, table: stagetable.Stages) -> None:
+    """The program that packs a kit in two stages, as a directory the builder's python3 runs, and its table."""
+    program = work / Path(booting.STAGES_PROGRAM).name
+    source = resources.files(stages.PACKAGE)
+    for relative in stages.PROGRAM_FILES:
+        target = program / stages.PACKAGE / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.joinpath(*relative.split("/")).read_bytes())
+    (program / "__main__.py").write_text(stages.MAIN)
+    (work / Path(booting.STAGES_TABLE).name).write_text(json.dumps(stagetable.canonical(table), sort_keys=True))
+
+
 def prepare_work(
     work: Path,
     *,
@@ -358,7 +373,10 @@ def prepare_work(
             module_lines=lines,
             hooks=scripts,
             debs=debs,
+            staged=image in loaded.definition.stages,
         )
+    if image in loaded.definition.stages:
+        stage_program(work, loaded.definition.stages[image])
     (work / "build.sh").write_text(script)
 
 
@@ -1009,8 +1027,9 @@ def find_parent(
 
 
 def kit_subjects(kit: Path) -> tuple[str, list[tuple[str, str]]]:
-    """The kernel version an installer kit names and the subjects after the kit itself: its `vmlinuz`
-    and `initrd.img` by sha256, once the kit's layout and every digest kit.json names are checked."""
+    """The kernel version an installer kit names and the subjects after the kit itself: its `vmlinuz` and
+    `initrd.img` by sha256 (`vmlinuz`, `initrd.zst` and `stage2.squashfs` for a kit in two stages), once the
+    kit's layout and every digest kit.json names are checked."""
     try:
         described = initrd.read_kit(str(kit))
     except (initrd.InitrdError, OSError, tarfile.TarError, EOFError, zlib.error) as error:
@@ -1020,11 +1039,13 @@ def kit_subjects(kit: Path) -> tuple[str, list[tuple[str, str]]]:
     assert isinstance(files, dict)  # read_kit checked it
     if not isinstance(kernel, str):
         raise commands.Failed("the builder's kit.json names no kernel")
-    return kernel, [(name, str(files[name]["sha256"])) for name in initrd.KIT_MEMBERS[1:]]
+    members = initrd.STAGED_MEMBERS if described["schema"] == initrd.STAGED_SCHEMA else initrd.KIT_MEMBERS
+    return kernel, [(name, str(files[name]["sha256"])) for name in members[1:]]
 
 
 def root_members(path: Path, kind: str) -> tuple[tarball.Member, ...]:
-    """Every member of the root filesystem an artifact holds: an installer kit's initrd, or a tarball's."""
+    """Every member of the root filesystem an artifact holds: an installer kit's initrd (both stages of
+    a kit in two), or a tarball's."""
     if kind == "installer":
         return kit.scan_kit(path, frozenset(), None, False, tarball.keep_none).members
     return tarball.scan_tarball(path, frozenset(), None, False, tarball.keep_none).members
@@ -1223,7 +1244,7 @@ def build_plan(
         fetch.reverify_vouched(image, plan["images"][image], plan["debian"]["architecture"], sources.cache, verified_at)
     mirror = fetch.mirror_dir(sources.cache, plan["snapshots"])
     releases = in_releases(mirror, plan)
-    builder_ = open_builder(builder_image)
+    builder_ = open_builder(builder_image, staged=any(image in loaded.definition.stages for image in chosen))
     source = definition_source(definition_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / PLAN_COPY).write_text(plan_text)

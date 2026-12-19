@@ -40,15 +40,21 @@ def differences(
     )
 
 
-def package_set(status: bytes | None, planned: Collection[Package]) -> Result:
-    """The tarball's dpkg status equals the plan entry's packages."""
+def package_set(status: bytes | None, planned: Collection[Package], dropped: Collection[Package] = ()) -> Result:
+    """The tarball's dpkg status equals the plan entry's packages. `dropped` are the ones a kit in two stages says
+    its split took out: each must be one the plan has, and none may be left in the image."""
     found = installed(status)
     if isinstance(found, str):
         return result(PACKAGE_SET, [], failed=[f"dpkg-status-readable: {found}"])
-    missing, extra = differences(planned, found, "the plan", "the image")
+    missing, extra = differences(set(planned) - set(dropped), found, "the plan", "the image")
     ok_missing, bad_missing = split("no-missing-packages", missing)
     ok_extra, bad_extra = split("no-extra-packages", extra)
-    return result(PACKAGE_SET, ["dpkg-status-readable", *ok_missing, *ok_extra], failed=[*bad_missing, *bad_extra])
+    passed, failed = ["dpkg-status-readable", *ok_missing, *ok_extra], [*bad_missing, *bad_extra]
+    if dropped:
+        strange = [f"{describe(one)} is dropped and not in the plan" for one in sorted(set(dropped) - set(planned))]
+        ok_dropped, bad_dropped = split("dropped-packages-were-planned", strange)
+        passed, failed = [*passed, *ok_dropped], [*failed, *bad_dropped]
+    return result(PACKAGE_SET, passed, failed=failed)
 
 
 def sbom_packages(document: Mapping[str, object]) -> tuple[list[Package], dict[str, str]] | str:

@@ -486,7 +486,7 @@ def compute_inputs(
             loaded.definition,
             name,
             packages=resolved[name],
-            tools=tools,
+            tools=tools if name not in loaded.definition.stages else (*tools, *builder.stage_tools()),
             files=loaded.files,
             params=params,
             baseline=baseline,

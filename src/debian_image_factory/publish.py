@@ -10,6 +10,10 @@ does not hold yet, so test results attached later (or by someone else) are never
 already published is rewritten. Artifacts are copied under a temporary name and renamed into place,
 so a reader never sees half a file. A `dir://` target takes files only.
 
+An installer in two stages (DESIGN 8.1) whose `remote` is the target's own repository also gets its stage 2 where
+stage 1 will look for it: the asset `stage2.squashfs` of the release `stage2-<first 16 hex of its sha256>`, written
+before the kit, so a published kit never names a stage 2 that is not there.
+
 An `oci://` target takes OCI image layouts (`<name>.oci/` directories) only. Each is pushed with
 `push_layout`, which knows nothing about the factory: blobs the registry lacks, the manifest by digest,
 the tags it is given, then each record (a line of `<manifest digest>.intoto.jsonl`, byte for byte) as
@@ -30,17 +34,22 @@ import io
 import os
 import secrets
 import shutil
+import tarfile
 import tempfile
 import urllib.error
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import Final, Literal, TextIO
 
 from input_lock.identity import HEX64
 
-from . import commands, fileartifacts, github, oci, ocilayout, published, registry, sign
+from . import commands, fileartifacts, github, oci, ocilayout, published, registry, sign, stagetable
+from .build import initrd
+
+KIT_EXT: Final = "tar"
+STAGE2: Final = "stage2.squashfs"
 
 
 def sha256_of(path: Path) -> str:
@@ -188,6 +197,73 @@ def release_conflicts(
                 )
 
 
+@dataclass(frozen=True, slots=True)
+class RemoteStage:
+    """The second stage of a kit that names a `github:` remote."""
+
+    kit: Path
+    sha256: str
+    target: published.ReleaseTarget
+    """Where stage 1 looks for it."""
+
+
+def remote_stage(artifact: fileartifacts.FileArtifact) -> RemoteStage | None:
+    """The stage 2 an artifact's stage 1 fetches from a release, None for every other artifact."""
+    if artifact.parts.ext != KIT_EXT:
+        return None
+    path = artifact.files[0]
+    try:
+        described = initrd.read_kit(str(path))
+    except (initrd.InitrdError, tarfile.TarError, OSError):
+        return None  # not a kit this release reads: published as the file it is, as before
+    stages, files = described.get("stages"), described.get("files")
+    if not isinstance(stages, dict) or not isinstance(files, dict):
+        return None
+    remote = stages.get("remote")
+    repository = stagetable.github_repository(remote if isinstance(remote, str) else None)
+    if repository is None:
+        return None
+    sha256 = str(files["stage2.squashfs"]["sha256"])  # read_kit compared it with the bytes
+    return RemoteStage(path, sha256, published.ReleaseTarget(*repository, stagetable.stage2_tag(sha256)))
+
+
+def same_repository(one: published.ReleaseTarget, other: published.ReleaseTarget) -> bool:
+    return (one.owner.lower(), one.repo.lower()) == (other.owner.lower(), other.repo.lower())
+
+
+def publish_stage(stage: RemoteStage, target: published.ReleaseTarget, out: TextIO) -> None:
+    """Put stage 2 where stage 1 looks for it, when that is the repository published to; else say where it is
+    expected. An asset that is there with other bytes fails, and nothing is overwritten."""
+    where = f"github-release://{stage.target.owner}/{stage.target.repo}@{stage.target.tag}"
+    if not same_repository(stage.target, target):
+        print(f"{stage.kit.name}: its stage 2 is fetched from {where}, which is not this target", file=out)
+        return
+    client = github.connect(stage.target)
+    release = github.release_by_tag(client)
+    held = {one["name"]: one for one in github.list_assets(client, release)} if release else {}
+    if STAGE2 in held:
+        theirs = github.asset_sha256(client, held[STAGE2])
+        if theirs != stage.sha256:
+            raise commands.Failed(
+                f"{client.name}: the asset {STAGE2} holds sha256 {theirs}, the kit's is {stage.sha256}; "
+                "nothing was overwritten"
+            )
+        print(f"{client.name}: {STAGE2} already there", file=out)
+        return
+    if release is None:
+        release = github.create_release(client, latest=False)
+    remove_partials(client, held, out)
+    with tempfile.TemporaryDirectory(prefix="debian-image-factory-publish-") as scratch:
+        source = Path(scratch) / STAGE2
+        with tarfile.open(stage.kit, mode="r:") as archive:
+            member = archive.extractfile(STAGE2)
+            assert member is not None  # read_kit checked the layout
+            with member, source.open("wb") as handle:
+                shutil.copyfileobj(member, handle, fileartifacts.CHUNK)
+        github.store_asset(client, release, STAGE2, source, secrets.token_hex(8))
+    print(f"{client.name}: {STAGE2} uploaded", file=out)
+
+
 def publish_release(
     out_dir: Path,
     artifacts: Sequence[fileartifacts.FileArtifact],
@@ -210,6 +286,8 @@ def publish_release(
         release = github.release_by_tag(client)
         held = {one["name"]: one for one in github.list_assets(client, release)} if release else {}
         release_conflicts(client, out_dir, artifacts, held)
+        for stage in [one for artifact in artifacts if (one := remote_stage(artifact)) is not None]:
+            publish_stage(stage, target, out)
         if release is None:
             release = github.create_release(client)
             print(f"{client.name}: release created", file=out)
