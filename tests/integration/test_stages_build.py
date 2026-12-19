@@ -28,7 +28,9 @@ from .test_booting_build import BootingBase
 from .test_core_build import EXAMPLES, ROOT, factory, sha256_of
 from .test_m5_acceptance import scratch_of, tested
 
-EXPECTED_STAGED: dict[tuple[int, int], str] = {}
+EXPECTED_STAGED: dict[tuple[int, int], str] = {
+    (2, 1): "7f8bd3534ac0fe13fbbb56d4149d58b12f3735f8968c918f0d8de8a9f0af3a84",
+}
 """The revision guard (DESIGN 12): the sha256 of the kit per (engine revision, stages revision), recorded from a run
 of this test. A change to the bytes without a raised revision fails here."""
 
