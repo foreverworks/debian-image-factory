@@ -50,14 +50,16 @@ which an image has when it uses lock entries."""
 INCUS_CHECKS: Final = (
     ANCESTRY,
     INCUS_BOOT,
+    LOCKED_INPUTS,
     NO_BUILD_SNAPSHOT,
     NO_MACHINE_IDENTITY,
     PACKAGE_SET,
     SBOM_COMPLETE,
     TWO_CLONES,
 )
-"""The checks this release runs on an Incus image: `definition.BUILTIN_CHECKS["incus"]`. `incus-boot` and
-`two-clones` need an Incus host (they are not run elsewhere); `locked-inputs` is not run on Incus images yet."""
+"""The checks this release runs on an Incus image: `definition.BUILTIN_CHECKS["incus"]` and `locked-inputs`,
+which an image has when it uses lock entries. `incus-boot` and `two-clones` need an Incus host (they are not run
+elsewhere); `locked-inputs` needs docker only for a module's probe."""
 
 INSTALLER_CHECKS: Final = (
     ANCESTRY,

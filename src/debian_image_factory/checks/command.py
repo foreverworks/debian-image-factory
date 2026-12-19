@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import subprocess
 import tarfile
+import tempfile
 import uuid
 import zlib
 from collections.abc import Callable, Mapping, Sequence
@@ -39,6 +40,7 @@ from . import (
     newc,
     packages,
     resolution,
+    rootfs_tar,
     snapshot,
     squashfs_scan,
     tarball,
@@ -558,7 +560,7 @@ def run_incus_checks(
     entry = plan["images"][found.image]
     rootfs = found.path.with_name(incus.rootfs_of(found.path.name) or "")
     needle = needles_for(names, plan)
-    inside = {PACKAGE_SET, NO_MACHINE_IDENTITY, SBOM_COMPLETE, NO_BUILD_SNAPSHOT, ANCESTRY}
+    inside = {PACKAGE_SET, NO_MACHINE_IDENTITY, SBOM_COMPLETE, NO_BUILD_SNAPSHOT, ANCESTRY, LOCKED_INPUTS}
     wanted = frozenset(machine_identity.WANTED | {packages.STATUS_PATH})
     keys = NO_MACHINE_IDENTITY in names
     scanned = squashfs_scan.scan_squashfs(rootfs, wanted, needle, keys) if inside & set(names) else tarball.EMPTY
@@ -607,6 +609,8 @@ def run_incus_checks(
                             recorded_removals(records_text, found.digest),
                         )
                     )
+            elif name == LOCKED_INPUTS:
+                outcomes.append(incus_locked_inputs(rootfs, entry, status, effects))
             elif name in hosted:
                 if not isinstance(imported, incus_host.Imported):
                     outcomes.append(NotRun(name, imported))
@@ -715,6 +719,19 @@ def no_probes(probe: object) -> tuple[int, str]:
     raise AssertionError("no module entry, so no probe runs")
 
 
+def probed_locked_inputs(root: Path, entry: ImageEntry, status: bytes | None, effects: Effects) -> CheckOutcome:
+    """`locked-inputs` with module probes, run in a container imported from `root`, a root filesystem tarball."""
+    try:
+        with container.imported(root, effects.docker) as image:
+            if not isinstance(image, container.Loaded):
+                return NotRun(LOCKED_INPUTS, image)
+            return effects.locked_inputs(
+                entry, status, container.run_probe(image.image, effects.docker), effects.modules
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        return NotRun(LOCKED_INPUTS, f"docker failed: {error}")
+
+
 def boot_kind_locked_inputs(found: Found, entry: ImageEntry, status: bytes | None, effects: Effects) -> CheckOutcome:
     """`locked-inputs` for an OS root or an installer: apt entries by the dpkg status; module entries by their
     probes, run in a container imported from the OS root. An installer's initrd is not made into a container
@@ -726,15 +743,25 @@ def boot_kind_locked_inputs(found: Found, entry: ImageEntry, status: bytes | Non
             LOCKED_INPUTS,
             "an installer's modules are probed in its root, which this release does not run as a container",
         )
+    return probed_locked_inputs(found.path, entry, status, effects)
+
+
+def incus_locked_inputs(rootfs: Path, entry: ImageEntry, status: bytes | None, effects: Effects) -> CheckOutcome:
+    """`locked-inputs` for an Incus image: apt entries by the dpkg status; module entries by their probes, run
+    in a container imported from a tarball of the image's squashfs rootfs (written to a scratch directory,
+    removed afterwards, so `TMPDIR` must hold the unpacked image)."""
+    if not uses_module_probes(entry) or effects.modules is None:
+        return effects.locked_inputs(entry, status, no_probes, effects.modules)
+    problem = clones.docker_problem(effects.docker.run)
+    if problem is not None:
+        return NotRun(LOCKED_INPUTS, problem)
     try:
-        with container.imported(found.path, effects.docker) as image:
-            if not isinstance(image, container.Loaded):
-                return NotRun(LOCKED_INPUTS, image)
-            return effects.locked_inputs(
-                entry, status, container.run_probe(image.image, effects.docker), effects.modules
-            )
+        with tempfile.TemporaryDirectory(prefix="dif-rootfs-") as scratch:
+            tarball = Path(scratch) / "rootfs.tar"
+            rootfs_tar.write_tarball(rootfs, tarball)
+            return probed_locked_inputs(tarball, entry, status, effects)
     except (OSError, subprocess.SubprocessError) as error:
-        return NotRun(LOCKED_INPUTS, f"docker failed: {error}")
+        return NotRun(LOCKED_INPUTS, f"the rootfs could not be made a container image: {error}")
 
 
 def boots_for(

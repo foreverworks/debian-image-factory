@@ -79,6 +79,14 @@ naming the entry, the command and what it printed. It reports one test per entry
 For an OCI image a probe runs in a container of the loaded image, with no network and the probe's command
 as the entrypoint, and its exit status and output are what the check compares.
 
+An OS root's probe runs the same way, in a container imported from the root's tarball. An Incus image's
+root is a squashfs image Docker cannot read, so the check writes a tarball of the same tree (types, modes,
+owners, times, hard links and file contents; no root entry, extended attributes or sockets) to a scratch
+directory under `TMPDIR`, imports it, probes in it, and removes both. Entries that need no probe (the `apt`
+ones) are read from the image's dpkg status and need no docker. When a probe is needed and docker is
+missing, refuses the import, or `test` was not given `--definition`, the check is not run and writes no
+record.
+
 ## no-machine-identity
 
 Kinds: all, with the same tests for every kind.

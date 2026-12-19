@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `locked-inputs` runs on Incus images, so an Incus image that installs lock entries can be good and
+  `verify --require-checks` can pass for it. `apt` entries (a vendor `.deb`) are read from the image's dpkg
+  status; a module's probe runs in a container imported from a tarball the check makes of the image's
+  squashfs rootfs (in a scratch directory under `TMPDIR`, removed afterwards). Without docker, or without
+  `--definition`, a probe is not run and the check is not run, as for an OCI image.
 - `builtin:file` with `unpack = true` accepts a tarball whose first member is the root entry `./` (GitHub's
   `actions-runner-linux-x64` tarball is one): the entry is skipped, as a member that strips to nothing is. Absolute
   names, `..` and empty names are still refused.

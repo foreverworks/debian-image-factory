@@ -1395,7 +1395,7 @@ server that serves its paths (`/archive/...` and `/mr/timestamp/`); `--keyring` 
 where the archive keyring and the download cache are. `lock check`, `lock snapshot`, `lock baseline` and `plan` need no builder. `fetch` lays out the partial mirror for
 the images that build. `build` builds core, OCI images (with `--parents`; `plan --against oci://` finds the
 published ones), Incus images (on core, or on an Incus parent from `dir://`), installer kits and OS roots. `test` runs each
-kind's checks: the OCI checks and `locked-inputs` (`test --definition` gives it the module tables); `incus-boot` and
+kind's checks: the OCI checks and `locked-inputs` (`test --definition` gives it the module tables; for an Incus image a module's probe runs in a container imported from a tarball made of the squashfs rootfs); `incus-boot` and
 `two-clones` where an Incus host answers (`scripts/incus-vm` gives one in a VM); and the boot checks of the installer and
 OS kinds (`test --vm-image` names the image QEMU runs in, `scripts/builder vm` builds it and a release publishes it, 5.4; `test --parent` names a
 parent artifact outside `out/` for `ancestry`). `publish` writes to `dir://`, `oci://` and `github-release://` targets
@@ -1743,7 +1743,7 @@ Each runs on the exact artifact and emits one test result.
 | Check | Kinds | Proves |
 |---|---|---|
 | `package-set` | all | the image's dpkg status equals the plan's resolved set |
-| `locked-inputs` | all with lock entries | every entry the image uses is installed at its locked version (dpkg for `apt` entries, the module's own version probe otherwise); a keyring a `signed_by` names is a trust root, listed as passed and not installed |
+| `locked-inputs` | all with lock entries | every entry the image uses is installed at its locked version (dpkg for `apt` entries, the module's own version probe otherwise); a keyring a `signed_by` names is a trust root, listed as passed and not installed; a probe runs in the image as a container, for Incus from a tarball of its squashfs rootfs |
 | `no-machine-identity` | all | `/etc/machine-id` absent, empty or `uninitialized`; no `/var/lib/dbus/machine-id`, no SSH host keys, no private key block and no credential token of a documented shape (GitHub, AWS, Slack, npm, PyPI, GitLab) in any plain file, `/usr/share/doc`, `man` and `info` included (only compressed documentation is skipped; executables are searched for keys only), no random seed, no cloud-init instance state, no `/etc/hostname` content, no `/etc/resolv.conf` file (a symlink, as systemd-resolved makes, is fine). For OCI the files are those of the layers merged with whiteouts applied, except that a private key or token in a layer counts even when a later layer deletes it, because it still ships |
 | `two-clones` | all | two instances of the artifact share no identity: machine IDs and SSH host keys, where present, differ. Core and OCI run as two rootless containers, Incus as two instances, the installer and OS as two VMs (the boots of `installer-boot` and `os-boot`, run at once), each reporting its machine ID and host key digest |
 | `sbom-complete` | all | the SBOM lists every installed package and locked input |

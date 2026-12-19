@@ -7,20 +7,24 @@ import io
 import json
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 import input_lock.records as rec
 
 from debian_image_factory import records, squashfs
 from debian_image_factory.checks import command, incus_host
-from debian_image_factory.checks.model import INCUS_BOOT, TWO_CLONES, CheckOutcome, NotRun, Result
+from debian_image_factory.checks.model import INCUS_BOOT, LOCKED_INPUTS, TWO_CLONES, CheckOutcome, NotRun, Result
 from debian_image_factory.commands import Sources
+from debian_image_factory.definition import Module
 from debian_image_factory.planfile import Plan, parse_plan
 from tests.support import incusimage
+from tests.support.fakedocker import FakeDocker
 from tests.support.fakeincus import NOCLOUD, Host, listing, runner
 from tests.support.incusimage import APP_IDENTITY, BASE_IDENTITY, Image, write_image
 from tests.support.rootfs import BASE, SNAPSHOT
@@ -1147,6 +1151,117 @@ class RecordsTest(Base):
         self.assertEqual(status, 1, printed)
         self.assertEqual(self.out.results(scan), {"no-build-snapshot": "FAILED"})
         self.assertEqual(self.out.results(self.out.base), {"no-build-snapshot": "PASSED"})
+
+
+class LockedInputsRunTest(Base):
+    """`locked-inputs` on an Incus image: apt entries by the dpkg status, a module's probe in a container
+    imported from the rootfs."""
+
+    NODE: ClassVar = {
+        "module": "node",
+        "version": "26.13.1",
+        "sha256": "0" * 64,
+        "url": "https://example.test/n.tar.xz",
+    }
+    MODULES: ClassVar = {"node": Module("node", "builtin:node-tarball", None, {"prefix": "/usr/local"})}
+
+    def require(self, inputs: dict[str, object]) -> None:
+        """The plan asks `locked-inputs` of the app image, which installs `inputs`."""
+        plan = json.loads((self.out.root / "plan.json").read_text())
+        plan["images"]["incus-app"]["checks"] = [LOCKED_INPUTS]
+        plan["images"]["incus-app"]["inputs"] = inputs
+        (self.out.root / "plan.json").write_text(json.dumps(plan))
+
+    def run_with(
+        self, fake: FakeDocker, modules: Mapping[str, Module] | None = None, requested: Sequence[str] = ()
+    ) -> tuple[int, str]:
+        out = io.StringIO()
+        effects = command.Effects(incus=runner(self.host), docker=fake.docker(), modules=modules)
+        status = command.test_command(self.out.root, requested, Sources(), out, effects)
+        return status, out.getvalue()
+
+    def test_an_apt_entry_at_its_locked_version_passes_and_reaches_neither_docker_nor_incus(self) -> None:
+        self.require({"vendor-tool": {"apt": "base-files", "version": "1.0", "module": "deb"}})
+        fake = FakeDocker()
+        status, printed = self.run_with(fake, self.MODULES, [LOCKED_INPUTS])
+        self.assertEqual(status, 0, printed)
+        self.assertIn("incus-app: locked-inputs PASSED", printed)
+        self.assertEqual(self.out.results(self.out.app), {LOCKED_INPUTS: "PASSED"})
+        self.assertEqual((fake.commands, self.host.calls), ([], []))
+
+    def test_an_apt_entry_at_another_version_fails_the_image(self) -> None:
+        self.require({"vendor-tool": {"apt": "base-files", "version": "2.0", "module": "deb"}})
+        status, printed = self.run_with(FakeDocker(), self.MODULES)
+        self.assertEqual(status, 1, printed)
+        self.assertIn("vendor-tool: base-files is installed at 1.0, the lock says 2.0", printed)
+        self.assertEqual(self.out.results(self.out.app), {LOCKED_INPUTS: "FAILED"})
+
+    def test_an_apt_entry_that_is_not_installed_fails_the_image(self) -> None:
+        self.require({"vendor-tool": {"apt": "vendor-tool", "version": "1.0", "module": "deb"}})
+        status, printed = self.run_with(FakeDocker(), self.MODULES)
+        self.assertEqual(status, 1, printed)
+        self.assertIn("vendor-tool: vendor-tool 1.0 is not installed", printed)
+
+    def test_the_check_is_run_when_the_plan_requires_it_and_when_it_is_asked_for(self) -> None:
+        self.require({})
+        _, printed = self.run_with(FakeDocker())
+        self.assertNotIn("not a built-in check", printed)
+        self.assertIn("incus-app: locked-inputs PASSED", printed)
+        self.out.write_plan()
+        _, printed = self.run_with(FakeDocker(), requested=[LOCKED_INPUTS])
+        self.assertIn("incus-base: locked-inputs PASSED", printed)
+
+    def test_a_module_probe_runs_in_a_container_imported_from_the_rootfs_tarball(self) -> None:
+        self.require({"node-26": self.NODE})
+        names: list[str] = []
+
+        class Spy(FakeDocker):
+            def run(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+                if args[0] == "import":
+                    with tarfile.open(args[1]) as archive:
+                        names.extend(archive.getnames())
+                return super().run(args)
+
+        fake = Spy(probes={"/usr/local/bin/node": (0, "v26.13.1\n")})
+        status, printed = self.run_with(fake, self.MODULES, [LOCKED_INPUTS])
+        self.assertEqual(status, 0, printed)
+        self.assertEqual(self.out.results(self.out.app), {LOCKED_INPUTS: "PASSED"})
+        self.assertIn("usr/bin/tool", names)
+        self.assertEqual(fake.verbs().count("import"), 1)
+        self.assertEqual(fake.verbs()[-1], "rmi")
+        run_args = next(command for command in fake.commands if command[0] == "run")
+        self.assertEqual(run_args[run_args.index("--entrypoint") + 1], "/usr/local/bin/node")
+        self.assertEqual(self.host.calls, [], "no Incus is needed for it")
+
+    def test_a_module_probe_that_prints_another_version_fails_the_image(self) -> None:
+        self.require({"node-26": self.NODE})
+        fake = FakeDocker(probes={"/usr/local/bin/node": (0, "v26.12.0\n")})
+        status, printed = self.run_with(fake, self.MODULES)
+        self.assertEqual(status, 1, printed)
+        self.assertIn("printed 'v26.12.0', expected 'v26.13.1'", printed)
+        self.assertEqual(self.out.results(self.out.app), {LOCKED_INPUTS: "FAILED"})
+        self.assertEqual(fake.verbs()[-1], "rmi", "the imported image is removed after a failure too")
+
+    def test_module_entries_without_the_definition_are_not_run_and_write_no_record(self) -> None:
+        self.require({"node-26": self.NODE})
+        fake = FakeDocker()
+        status, printed = self.run_with(fake)
+        self.assertEqual(status, 0)
+        self.assertIn("incus-app: locked-inputs not run: the image's modules are probed with their tables", printed)
+        self.assertEqual((self.out.results(self.out.app), fake.commands), ({}, []))
+
+    def test_no_docker_leaves_a_module_probe_not_run(self) -> None:
+        self.require({"node-26": self.NODE})
+        status, printed = self.run_with(FakeDocker(missing=True), self.MODULES)
+        self.assertEqual(status, 0)
+        self.assertIn("incus-app: locked-inputs not run: docker is not available", printed)
+        self.assertEqual(self.out.results(self.out.app), {})
+
+    def test_an_import_docker_refuses_leaves_a_module_probe_not_run(self) -> None:
+        self.require({"node-26": self.NODE})
+        status, printed = self.run_with(FakeDocker(failing="import"), self.MODULES)
+        self.assertEqual(status, 0)
+        self.assertIn("incus-app: locked-inputs not run: docker could not import the tarball: import refused", printed)
 
 
 if __name__ == "__main__":
