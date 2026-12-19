@@ -30,7 +30,7 @@ inputs:
     description: >-
       How publish signs each record, passed as --sign: none (the default), keyless (Sigstore, with the workflow's OIDC
       identity: the job needs `permissions: id-token: write`, and the signature goes to the public Rekor log) or
-      key:REF (a key file or KMS URI you hold, never sent to a log). Anything but none installs cosign 3.1.4
+      key:REF (a key file or KMS URI you hold, never sent to a log). Anything but none installs a cosign 3.x release
       (sigstore/cosign-installer, which needs envsubst on the runner) before publish. Needs factory 0.7.0 or newer: the
       Action stops before installing cosign when the release your lock pins is older.
     default: none
@@ -318,7 +318,7 @@ runs:
         fi
         python3 "$PYZ" "${args[@]}"
 
-    # Signing is cosign's, at the one version this factory release is written for (DESIGN 8.3); an unsigned publish
+    # Signing is cosign's, at a 3.x release, 3.1.4 or later, which is what this factory release accepts (DESIGN 8.3); an unsigned publish
     # installs nothing. The installer is pinned by commit, as release.yml pins it.
     - name: Install cosign to sign the records
       if: inputs.publish == 'true' && inputs.sign != 'none' && steps.setup.outputs.build == 'true' && steps.summary.outputs.changed == 'true'

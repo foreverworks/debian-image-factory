@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `publish --sign` and `verify` accept cosign 3.1.4 or any later 3.x release, not exactly 3.1.4: the Action and the
+  workflows install the newer releases that dependency updates bring, and a consumer's workflow may pin another 3.x.
+  An older cosign and another major version are still refused, each with its own message, before anything is written.
 - `locked-inputs` runs on Incus images, so an Incus image that installs lock entries can be good and
   `verify --require-checks` can pass for it. `apt` entries (a vendor `.deb`) are read from the image's dpkg
   status; a module's probe runs in a container imported from a tarball the check makes of the image's

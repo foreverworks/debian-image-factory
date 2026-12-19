@@ -390,7 +390,7 @@ token to `plan` and `publish` and to no other step, and needs `contents: write` 
 put that token in a step's environment by itself, which is why the input exists.
 
 The inputs are `definition`, `lock`, `params`, `snapshot`, `against`, `steps` (default
-`plan,fetch,build,test`), `publish`, `sign` (`none`, `keyless` or `key:REF`; not `none` installs cosign 3.1.4, and `keyless` needs `id-token: write`), `mirror`, `jobs` (images built at a time, `build --jobs`; `sign` and `jobs` need factory 0.7.0 or newer, and the Action stops early with a message when your lock pins an older release), `token` (default the workflow's token) and
+`plan,fetch,build,test`), `publish`, `sign` (`none`, `keyless` or `key:REF`; not `none` installs a cosign 3.x release, and `keyless` needs `id-token: write`), `mirror`, `jobs` (images built at a time, `build --jobs`; `sign` and `jobs` need factory 0.7.0 or newer, and the Action stops early with a message when your lock pins an older release), `token` (default the workflow's token) and
 `keep-work` (default `true`, so later steps can read the `plan` output; `false` removes the work directory,
 with the build output, when the run ends); the outputs are `changed`, `plan` (the path of
 `plan.json`) and `artifacts` (JSON of image to digest). The runner needs Docker to build, and `apt`
@@ -465,7 +465,7 @@ signing in CI, or your own key, can be switched on without changing anything els
 **How do I sign records?** Signing needs 0.7.0 or newer; 0.6.3 and earlier accept only `--sign none`. `publish --sign keyless` signs each record with Sigstore through the CI's OIDC
 identity (the job needs `permissions: id-token: write`; the signature goes to the public Rekor log), and
 `--sign key:<path or KMS URI>` signs with a key you hold, which is never sent to a log. Both call cosign
-3.1.4, which must be on PATH (the Action installs it when `sign` is not `none`). The factory never holds a
+3.1.4 or a later 3.x release, which must be on PATH (the Action installs one when `sign` is not `none`). The factory never holds a
 key, and a signed record has the same payload and shape as an unsigned one; only `signatures` is filled.
 Check them with `verify REF --key cosign.pub`, or for keyless with the identity and issuer you expect:
 

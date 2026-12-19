@@ -9,7 +9,7 @@ gives it to `cosign verify-blob-attestation`, so the same envelope is checked by
 
 The factory holds no key. `keyless` signs with the CI's OIDC identity (Fulcio and Rekor), `key:REF` with a key
 file or KMS URI of the caller, whose signatures are never sent to a transparency log. cosign is a program found
-on PATH at exactly `COSIGN_VERSION`; everything else here is pure, and the one effect (running cosign) is a
+on PATH, version 3 at or above `COSIGN_VERSION`; everything else here is pure, and the one effect (running cosign) is a
 parameter, so tests can stand in for it.
 """
 
@@ -26,7 +26,9 @@ from pathlib import Path
 from typing import Final, Literal
 
 COSIGN_VERSION: Final = "3.1.4"
-"""The cosign release signing and verifying are written for."""
+"""The cosign release signing and verifying are written for: the oldest accepted. A later 3.x release is
+accepted (a minor or patch release keeps the commands and the bundle format this module uses); an older one and
+any other major version are refused."""
 
 COSIGN_TIMEOUT: Final = 300
 """Seconds one cosign call may take (a keyless signature waits for Fulcio and Rekor)."""
@@ -151,20 +153,43 @@ def check_verify_options(options: VerifyOptions) -> None:
 _VERSION: Final = re.compile(r"^GitVersion:\s+v?(\S+)", re.MULTILINE)
 
 
+def _release(version: str) -> tuple[int, ...] | None:
+    """`major.minor.patch` of a plain release string, or None for anything else (a pre-release too)."""
+    parts = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    return None if parts is None else tuple(int(part) for part in parts.groups())
+
+
+_MINIMUM: Final = _release(COSIGN_VERSION) or (0, 0, 0)
+
+
 def locate_cosign(env: Mapping[str, str], run: Run) -> str:
-    """The cosign on PATH, which must be `COSIGN_VERSION`. Raises SignError naming the version when it
-    is missing or another one."""
+    """The cosign on PATH, which must be 3.x and `COSIGN_VERSION` or newer. Raises SignError naming the
+    version when it is missing, older, of another major version or unreadable."""
     path = shutil.which("cosign", path=env.get("PATH"))
     if path is None:
         raise SignError(
-            f"cosign {COSIGN_VERSION} is needed and not on PATH: install it "
+            f"cosign {COSIGN_VERSION} or a later 3.x release is needed and not on PATH: install it "
             f"(https://github.com/sigstore/cosign/releases/tag/v{COSIGN_VERSION}, or sigstore/cosign-installer "
             f"with cosign-release: v{COSIGN_VERSION} in a workflow)"
         )
     found = _VERSION.search(run([path, "version"], env).stdout)
-    if found is None or found.group(1) != COSIGN_VERSION:
+    if found is None or (release := _release(found.group(1))) is None:
         was = found.group(1) if found else "a version that could not be read"
-        raise SignError(f"{path} is cosign {was}; this release of debian-image-factory is written for {COSIGN_VERSION}")
+        raise SignError(
+            f"{path} is cosign {was}, which is not a release this debian-image-factory can read: "
+            f"it needs cosign {COSIGN_VERSION} or a later 3.x release"
+        )
+    if release[0] != _MINIMUM[0]:
+        raise SignError(
+            f"{path} is cosign {found.group(1)}; this release of debian-image-factory works with cosign "
+            f"{_MINIMUM[0]}.x only (cosign {COSIGN_VERSION} or later), and another major version changes the "
+            "commands and the bundle format it relies on"
+        )
+    if release < _MINIMUM:
+        raise SignError(
+            f"{path} is cosign {found.group(1)}, older than the cosign {COSIGN_VERSION} this release of "
+            f"debian-image-factory is written for: upgrade cosign to {COSIGN_VERSION} or a later 3.x release"
+        )
     return path
 
 

@@ -119,10 +119,26 @@ class PrepareTest(unittest.TestCase):
         ):
             sign.prepare(sign.Mode("keyless"), {"PATH": empty, "SIGSTORE_ID_TOKEN": "t"}, FakeCosign())
 
-    def test_another_version_is_refused(self) -> None:
-        fake = FakeCosign(version="GitVersion:    v2.5.0\n")
-        with self.assertRaisesRegex(sign.SignError, f"is cosign 2.5.0.*written for {sign.COSIGN_VERSION}"):
-            prepared(fake, "keyless")
+    def test_an_older_version_is_refused(self) -> None:
+        for text in ("v3.1.3", "v3.0.9", "v3.0.0"):
+            message = f"is cosign {text[1:]}, older than.*{sign.COSIGN_VERSION}"
+            with self.subTest(text), self.assertRaisesRegex(sign.SignError, message):
+                prepared(FakeCosign(version=f"GitVersion:    {text}\n"), "keyless")
+
+    def test_another_major_version_is_refused(self) -> None:
+        for text in ("v4.0.0", "v2.9.9", "v1.13.6"):
+            with self.subTest(text), self.assertRaisesRegex(sign.SignError, f"is cosign {text[1:]}; .*3\\.x only"):
+                prepared(FakeCosign(version=f"GitVersion:    {text}\n"), "keyless")
+
+    def test_the_written_for_version_and_later_3x_releases_are_accepted(self) -> None:
+        for text in (sign.COSIGN_VERSION, "3.1.6", "3.1.7", "3.2.0", "3.10.0", "3.99.99"):
+            with self.subTest(text):
+                prepared(FakeCosign(version=f"GitVersion:    v{text}\n"), "keyless")
+
+    def test_a_version_that_cannot_be_read_is_refused(self) -> None:
+        for text in ("", "GitVersion:    v3.2.0-rc.1\n", "GitVersion:    vdev\n"):
+            with self.subTest(text), self.assertRaisesRegex(sign.SignError, "not a release|could not be read"):
+                prepared(FakeCosign(version=text), "keyless")
 
     def test_keyless_needs_an_oidc_identity(self) -> None:
         with self.assertRaisesRegex(sign.SignError, "OIDC identity.*id-token: write"):

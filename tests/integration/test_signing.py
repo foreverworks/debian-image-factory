@@ -1,8 +1,8 @@
 """Signed records with the real cosign (DESIGN 8.3), against the registries and directories the tier uses.
 
 `SigningKeyTest` signs with a key pair made on the spot (`cosign generate-key-pair`, an empty password) and
-needs cosign 3.1.4 on PATH, docker and network access for the registry images. `KeylessTest` signs with the
-CI's OIDC identity and verifies with the workflow's own: it runs only where `DIF_KEYLESS=1` is set and GitHub
+needs cosign 3.1.4 or a later 3.x on PATH, docker and network access for the registry images. `KeylessTest` signs
+with the CI's OIDC identity and verifies with the workflow's own: it runs only where `DIF_KEYLESS=1` is set and GitHub
 Actions offers an identity token (signing.yml), and its signatures go to the public Rekor log.
 """
 

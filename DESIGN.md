@@ -1289,14 +1289,17 @@ what is actually running somewhere is for the consumer to read back from the run
 
 Envelopes are unsigned by default (`"signatures": []`); the registry's or release host's
 authentication is then the trust boundary. `--sign keyless` signs each envelope with Sigstore
-through the CI's OIDC identity (cosign 3.1.4); `--sign key:<path or KMS URI>` uses a key the
+through the CI's OIDC identity (cosign 3.1.4 or a later 3.x); `--sign key:<path or KMS URI>` uses a key the
 consumer holds. The factory never holds a key, and nothing in a record changes shape when signing is
 switched on.
 
 *Built (0.7.0 and later).* `publish` signs after the build and the tests, when it merges a record into a target; the
 records in `out/` stay unsigned, so one build can be published signed to one target and unsigned to another.
-cosign is found on PATH and must be exactly 3.1.4 (`GitVersion` of `cosign version`); a missing or another
-cosign fails before anything is written, naming 3.1.4. `keyless` also fails before any write when the
+cosign is found on PATH and must be 3.1.4 or a later 3.x release (`GitVersion` of `cosign version`, compared as
+numbers); a missing one, an older one, another major version or a version that cannot be read fails before anything is
+written, with a message of its own that names 3.1.4. 3.1.4 is the release the code was written and tested for, and a
+later 3.x keeps the commands and the bundle format it uses; 4.0 and later are refused until the factory is checked
+against them. `keyless` also fails before any write when the
 environment has no OIDC identity (`SIGSTORE_ID_TOKEN`, or GitHub's `ACTIONS_ID_TOKEN_REQUEST_URL` and
 `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which a job gets with `permissions: id-token: write`), and a `key:` file
 must exist.
@@ -1644,7 +1647,7 @@ tier):
 | `against` | none | targets, one per line: `plan --against` each, and where `publish` writes; `build` gets each `oci://` and `dir://` one as `--parents` and `test` each `oci://` one, so a parent that was reused is found where it is published (a `github-release://` target holds no parents) |
 | `steps` | `plan,fetch,build,test` | the steps to run; `plan` is required and `build` needs `fetch`, `test` needs `build` |
 | `publish` | `false` | `true` publishes what was built to the `against` targets (needs `build`) |
-| `sign` | `none` | `publish --sign`: `none`, `keyless` or `key:REF`. Anything but `none` installs cosign 3.1.4 (`sigstore/cosign-installer`, pinned by commit) before `publish`; `keyless` needs `permissions: id-token: write` in the job |
+| `sign` | `none` | `publish --sign`: `none`, `keyless` or `key:REF`. Anything but `none` installs a cosign 3.x release (`sigstore/cosign-installer`, pinned by commit) before `publish`; `keyless` needs `permissions: id-token: write` in the job |
 | `mirror` | none | `--mirror`, a server that serves snapshot.debian.org's paths |
 | `jobs` | none | `build --jobs`, how many images build at a time; empty is the default of 9.1 (the CPUs held back by free memory), `1` builds one after another; the release the lock pins must have `build --jobs` |
 | `pyz` | none | a local `.pyz` to run instead of the lock's release, unchecked: for testing the factory itself |
@@ -2161,7 +2164,7 @@ All read on 2026-11-21.
 | Incus | 6.0.4 in Debian 13; upstream 7.6.0 | sources.debian.org; GitHub releases |
 | oras | 1.2.0 in Debian 13; upstream 1.4.0 | sources.debian.org; GitHub releases |
 | squashfs-tools, util-linux, qemu, gnupg, dpkg, cloud-init in Debian 13 | 4.6.1, 2.41.5, 10.0.13, 2.4.7, 1.22.22, 25.1.4 | sources.debian.org |
-| cosign | 3.1.4 | GitHub releases |
+| cosign | 3.1.4 as the oldest accepted, any later 3.x; the workflows and the Action install a newer one | GitHub releases |
 | actions/checkout, actions/setup-python, sigstore/cosign-installer | 7.0.1, 7.1.0, 4.1.3 (pinned by commit) | GitHub releases |
 | input-lock | 0.3.0, `.pyz` sha256 `6b64be5f...b15c` | GitHub releases |
 | Builder snapshot, base image | `20261121T004329Z`; `debian:trixie@sha256:9c6e3814...a8a6` | snapshot.debian.org listings; Docker Hub |
