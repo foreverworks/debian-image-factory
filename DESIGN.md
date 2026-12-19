@@ -968,7 +968,9 @@ the rare case inputs cannot see (an archive key rotation, say).
   nothing and says so. A child's parent is an artifact, never an input (found in `out/` or through
   `--parents`, 9.1), so a child that builds needs from the mirror only the packages it adds to its parent's
   set (its resolved set minus the parent's, vendor `.deb` files left out: they are inputs), plus the signed
-  indices apt reads, and from the cache its own locked inputs.
+  indices apt reads, and from the cache its own locked inputs. `--image NAME` (repeated) fetches for the named
+  images instead, whatever their state, as `build --image` builds them: a pipeline that splits one plan over
+  several machines fetches on each only what that machine builds (its images and the parents it builds them on).
 - **Inputs bundle.** With `--bundle`, fetch also writes one bundle per image that builds, into `--bundle-dir`
   (default `bundles/` beside the plan), named `<image>-<suite>-<arch>-<first 16 hex of identity>.inputs.tar`.
   It is named by what determines its content, not by the artifact digest: the digest of the artifact exists
@@ -1483,7 +1485,7 @@ debian-image-factory lock baseline --id ID               move the baseline snaps
 debian-image-factory lock checksums [--entry NAME]       fill checksums of entries whose version moved; verify vendor indices and signatures
 debian-image-factory plan [--against TARGET]... [--snapshot lock|latest|ID|ARCHIVE=ID,...] [--param K=V]... [--params FILE]
                           [--rebuild IMAGE --reason TEXT] [--previous PLAN] [--out FILE] > plan.json
-debian-image-factory fetch plan.json [--mirror URL] [--bundle [--bundle-dir DIR]]
+debian-image-factory fetch plan.json [--image NAME]... [--mirror URL] [--bundle [--bundle-dir DIR]]
 debian-image-factory build [plan.json] --out out/ [--image NAME]... [--parents TARGET]... [--builder-image REF]
                            [--jobs N] [--offline] [--bundle FILE] [--builder container|host]
 debian-image-factory test out/ [--check NAME]... [--url URL] [--definition FILE] [--parent FILE]...
@@ -2135,7 +2137,7 @@ has to show.
 | **Optional signing** of records (8.3) | built, in 0.7.0 and later | records signed keyless or with a key verify with `verify`; an unsigned record stays valid |
 | **Parallel builds** (`build --jobs`, 9.1) | built, in 0.7.0 and later | the artifacts, digests and records equal a serial build's |
 | **The boot checks' VM image published with each release**, signed by digest (5.4) | built, in 0.9.0 and later | the release notes name its digest; `test --vm-image <reference>@sha256:...` boots the installer and OS kinds in it |
-| **An installer in two stages** (8.1) | built, after 0.9.0 | two builds give the same bytes; a missing module or a budget passed fails the build by name; stage 1 boots, mounts stage 2 and runs a program only it has |
+| **An installer in two stages** (8.1) | built, in 0.10.0 and later | two builds give the same bytes; a missing module or a budget passed fails the build by name; stage 1 boots, mounts stage 2 and runs a program only it has |
 | **The published builder pinned in the `.pyz`** (5.4) | planned | a stranger's build uses exactly the builder the release published |
 | **`--builder host`, zstd compression** (9.1, 8.1) | planned | no criteria written yet |
 | **1.0**: docs for strangers, a full example repository | planned; it needs at least one real deployment that has run every kind through its own promotion | the README's quick start works on a clean machine |

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-19)
 
 - The engine revision is 2. The `Check-Valid-Until: no` line in baseline apt sources changed the bytes of images with
   `apt_sources` `baseline` or `baseline-except-security` without raising it, which the engine revision guard caught.
@@ -11,6 +11,8 @@
 - `publish --sign` and `verify` accept cosign 3.1.4 or any later 3.x release, not exactly 3.1.4: the Action and the
   workflows install the newer releases that dependency updates bring, and a consumer's workflow may pin another 3.x.
   An older cosign and another major version are still refused, each with its own message, before anything is written.
+- `fetch --image NAME` (repeated) fetches for the named images, whatever their state, as `build --image` builds them,
+  so one plan can be split over several machines without each of them downloading every image's packages.
 - `locked-inputs` runs on Incus images, so an Incus image that installs lock entries can be good and
   `verify --require-checks` can pass for it. `apt` entries (a vendor `.deb`) are read from the image's dpkg
   status; a module's probe runs in a container imported from a tarball the check makes of the image's
@@ -42,9 +44,6 @@
 - An image whose `apt_sources` is `baseline` or `baseline-except-security` writes `Check-Valid-Until: no` beside each
   `Snapshot:`, so `apt-get update` on it keeps working after the snapshot's `trixie-updates` Release expires, seven
   days after the baseline.
-
-## Unreleased
-
 - `plan --snapshot latest` and `lock snapshot --latest` pick the newest ID each archive lists that is at least
   30 minutes old. snapshot.debian.org lists a new snapshot a few minutes before its files stop answering 404, so a
   nightly that started just after a publish failed reading `InRelease`; it now builds from the snapshot before.

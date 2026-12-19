@@ -133,6 +133,9 @@ def parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="where --bundle writes them (default: bundles/ beside the plan)",
     )
+    fetch_.add_argument(
+        "--image", action="append", default=[], metavar="NAME", help="fetch for this image whatever its state (repeat)"
+    )
 
     build = commands_.add_parser(
         "build", help="build the images a plan says to build, offline, from what fetch laid out"
@@ -438,6 +441,7 @@ def dispatch(arguments: argparse.Namespace) -> int:
             bundle=arguments.bundle,
             out=sys.stdout,
             bundle_dir=arguments.bundle_dir,
+            images=arguments.image,
         )
     if arguments.command == "build":
         if arguments.jobs is not None and arguments.jobs < 1:

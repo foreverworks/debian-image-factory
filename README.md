@@ -238,7 +238,8 @@ debian-image-factory publish out/ --to dir:///srv/images
 
 `build` needs Docker and nothing from the network: it reads the partial mirror
 `fetch` laid out. `fetch` reads only for the images the plan says to build, and for a child only the
-packages it adds to its parent, which is an artifact. Each artifact lands in `out/` with its records in `<digest>.intoto.jsonl`: SLSA
+packages it adds to its parent, which is an artifact. To split one plan over several machines, give `fetch`
+and `build` the same `--image NAME` options on each. Each artifact lands in `out/` with its records in `<digest>.intoto.jsonl`: SLSA
 provenance, an SPDX SBOM and one test result per check. An OCI image lands as a directory
 `<image>-<suite>-<arch>-<identity16>-<digest12>.oci`, an OCI image layout: its parent's layers (for
 core's child, core's tarball itself) and at most one layer of its own. Plan again with `--against
@@ -507,6 +508,7 @@ Built, in v0.6.3 and later:
 Built, in 0.7.0 and later: record signing and parallel builds (`build --jobs`).
 Built, in 0.8.0 and later: one Debian snapshot per archive, so a security fix is buildable as soon as its archive lists it.
 Built, in 0.9.0 and later: the boot checks' container image is published, signed, with each release, so `test --vm-image` can use it by digest.
+Built, in 0.10.0 and later: an installer in two stages, and `locked-inputs` on Incus images.
 
 Planned: the `.pyz` pinning the published builder image, `--builder host`, zstd compression, and for 1.0 a
 full example repository, once a real deployment has run every kind through its own promotion. What is

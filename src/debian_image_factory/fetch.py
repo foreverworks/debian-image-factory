@@ -47,7 +47,7 @@ from input_lock.fetch import gpgv
 from input_lock.signed import dearmor, listed, sums_name
 
 from . import archive, bundle, debian, records, resolve, vendordeb
-from .commands import Failed, Sources
+from .commands import Failed, Sources, Usage
 from .planfile import ImageEntry, Plan, read_plan
 from .snapshots import stem
 
@@ -204,10 +204,14 @@ def apt_inputs(image: str, entry: ImageEntry, architecture: str) -> list[AptVouc
     return found
 
 
-def fetch_plan(plan: Plan) -> FetchPlan:
+def fetch_plan(plan: Plan, wanted: Sequence[str] = ()) -> FetchPlan:
     """What fetch needs of a plan: for every image that builds, the packages it adds to its parent's and its locked
     inputs. A vendor .deb is a locked input, not a snapshot package. An image that is reused or waits is skipped:
-    its artifact exists or is not wanted, so nothing it names is read."""
+    its artifact exists or is not wanted, so nothing it names is read. `wanted` names the images instead, whatever
+    their state, as `build --image` does."""
+    unknown = sorted(set(wanted) - set(plan["images"]))
+    if unknown:
+        raise Usage(f"--image names {unknown}, which the plan does not have")
     packages: set[Package] = set()
     inputs: set[LockedInput] = set()
     vouched: set[Vouched] = set()
@@ -216,7 +220,7 @@ def fetch_plan(plan: Plan) -> FetchPlan:
     skipped: list[str] = []
     architecture = plan["debian"]["architecture"]
     for image, entry in sorted(plan["images"].items()):
-        if entry["state"] != "build":
+        if image not in wanted if wanted else entry["state"] != "build":
             skipped.append(image)
             continue
         parent = plan["images"].get(entry["parent"]) if entry["parent"] is not None else None
@@ -697,9 +701,9 @@ def lay_out_pool(mirror: Path, cache: Path, files: Mapping[Package, PoolFile]) -
 # ---- the command --------------------------------------------------------------------------------------
 
 
-def load_plan(path: Path) -> FetchPlan:
+def load_plan(path: Path, wanted: Sequence[str] = ()) -> FetchPlan:
     try:
-        return fetch_plan(read_plan(path))
+        return fetch_plan(read_plan(path), wanted)
     except OSError as error:
         raise Failed(f"{path}: {error.strerror or error}") from None
     except ValueError as error:
@@ -790,12 +794,19 @@ def write_bundles(
 
 
 def fetch_command(
-    plan_path: Path, sources: Sources, *, bundle: bool, out: TextIO, bundle_dir: Path | None = None
+    plan_path: Path,
+    sources: Sources,
+    *,
+    bundle: bool,
+    out: TextIO,
+    bundle_dir: Path | None = None,
+    images: Sequence[str] = (),
 ) -> int:
-    """`fetch`: indices, pool files, locked inputs and the partial mirror, for the images that build; with
+    """`fetch`: indices, pool files, locked inputs and the partial mirror, for the images that build, or for the
+    ones `images` names; with
     `bundle`, also one inputs bundle per such image in `bundle_dir` (default `bundles/` beside the plan).
     Returns the exit status (0)."""
-    plan = load_plan(plan_path)
+    plan = load_plan(plan_path, images)
     if not plan.images:
         print(f"nothing to fetch: no image builds ({len(plan.skipped)} are reused or wait)", file=out)
         if bundle:
@@ -853,7 +864,8 @@ def fetch_command(
     except (archive.ArchiveError, OSError) as error:
         raise Failed(f"cannot lay out the mirror {mirror}: {error}") from None
     if plan.skipped:
-        print(f"images: {len(plan.images)} build, {len(plan.skipped)} need nothing (reuse or wait)", file=out)
+        why = "not named" if images else "reuse or wait"
+        print(f"images: {len(plan.images)} build, {len(plan.skipped)} need nothing ({why})", file=out)
     at = ", ".join(f"{archive_} {snapshot_id}" for archive_, snapshot_id in plan.snapshots.items())
     print(f"suites: {len(indices)} verified at snapshots {at}", file=out)
     print(f"packages: {fetched} fetched, {reused} already cached ({len(found)} in all)", file=out)

@@ -352,6 +352,31 @@ class PlanShapeTest(FetchCase):
         with self.assertRaisesRegex(commands.Failed, pattern):
             fetch.fetch_plan(planfile.parse_plan(document))
 
+    def test_named_images_are_fetched_for_whatever_their_state(self) -> None:
+        document = json.loads(self.plan_text)
+        names = sorted(document["images"])
+        self.assertGreaterEqual(len(names), 2)
+        for entry in document["images"].values():
+            entry["state"] = "wait"
+            entry["artifact"] = "sha256:" + "0" * 64
+        plan = planfile.parse_plan(document)
+        self.assertEqual(fetch.fetch_plan(plan).images, ())
+        root = next(name for name in names if document["images"][name]["parent"] is None)
+        only = fetch.fetch_plan(plan, [root])
+        self.assertEqual([image.image for image in only.images], [root])
+        self.assertEqual(only.skipped, tuple(name for name in names if name != root))
+        self.assertEqual(only.packages, tuple(sorted(tuple(p) for p in document["images"][root]["packages"])))
+
+    def test_an_image_the_plan_lacks_is_a_usage_error(self) -> None:
+        with self.assertRaisesRegex(commands.Usage, "nothere"):
+            fetch.fetch_command(
+                self.write_plan(self.plan_text),
+                self.sources_in(self.new_cache()),
+                bundle=False,
+                out=io.StringIO(),
+                images=["nothere"],
+            )
+
     def test_the_real_plan_is_read(self) -> None:
         parsed = fetch.fetch_plan(planfile.parse_plan(json.loads(self.plan_text)))
         self.assertEqual((parsed.snapshots, parsed.suite, parsed.components), (FIRST_IDS, "trixie", ("main",)))
