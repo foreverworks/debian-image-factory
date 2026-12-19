@@ -47,7 +47,11 @@ from debian_image_factory.capacity import GIB, available_memory, choose_workers 
 
 DURATIONS = ROOT / "tests" / "durations.json"
 TIERS = ("unit", "integration", "boot")
-BOOT_MODULES = ("tests.integration.test_boot_checks", "tests.integration.test_m5_acceptance")
+BOOT_MODULES = (
+    "tests.integration.test_boot_checks",
+    "tests.integration.test_m5_acceptance",
+    "tests.integration.test_stages_build",
+)
 TOP = 15
 """How many of the slowest classes and tests the summary lists."""
 BUDGETS = {"unit": GIB // 2, "integration": 3 * GIB, "boot": 6 * GIB}

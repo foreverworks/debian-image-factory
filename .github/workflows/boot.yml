@@ -1,6 +1,6 @@
 # The tests that boot images, on demand: the boot checks' (a small OS root and installer kit built with
-# mmdebstrap) and the example's installer and OS (built with a signed vendor .deb, a
-# feature flag and a moved baseline), booted in QEMU (installer-boot, os-boot, two-clones). Run by hand
+# mmdebstrap), the example's installer and OS (built with a signed vendor .deb, a
+# feature flag and a moved baseline) and an installer in two stages, booted in QEMU (installer-boot, os-boot, two-clones). Run by hand
 # from the Actions tab; a release runs the same tests in its integration tier (integration.yml).
 #
 # Where it runs: on GitHub's hosted ubuntu-26.04, which has /dev/kvm. Without KVM the tests fall back to TCG,
@@ -19,18 +19,19 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    # the tier's two classes, the boot checks' and the example's installer and OS, one on each runner (scripts/test boot --shard)
+    # the tier's classes, the boot checks', the example's installer and OS, and an installer in two stages, spread
+    # over the runners by their time (scripts/test boot --shard)
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/2", "2/2"]
+        shard: ["1/3", "2/3", "3/3"]
     env:
       SHARD: ${{ matrix.shard }}
     steps:
       - name: System packages a bare runner lacks (git, gpgv and more)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends apt gpgv gnupg git ca-certificates curl xz-utils debian-archive-keyring
+          sudo apt-get install -y -q --no-install-recommends apt gpgv gnupg git ca-certificates curl xz-utils zstd debian-archive-keyring
           test -s /usr/share/keyrings/debian-archive-keyring.pgp || { echo "no Debian archive keyring at /usr/share/keyrings/debian-archive-keyring.pgp" >&2; exit 1; }
 
       # A world-writable socket is safe here: the runner is a fresh VM that runs this one job and is thrown away

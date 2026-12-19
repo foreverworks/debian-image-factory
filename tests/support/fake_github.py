@@ -65,6 +65,8 @@ class Fake:
     fail_once: list[str] = field(default_factory=list[str])
     """`<METHOD> <path prefix>` of requests that answer 503 the first time they are made."""
     log: list[str] = field(default_factory=list[str])
+    not_latest: list[str] = field(default_factory=list[str])
+    """The tags of releases created with `make_latest` false."""
     authorization: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     """(Host header, Authorization header) of every request that carried one."""
     next_id: int = 1000
@@ -164,6 +166,8 @@ def handler_for(fake: Fake) -> type[BaseHTTPRequestHandler]:
                 self.send_json(422, {"message": "Validation Failed", "errors": [error]})
                 return
             fake.releases[tag] = Release(new_id(fake), tag)
+            if document.get("make_latest") == "false":
+                fake.not_latest.append(tag)
             self.send_json(201, release_json(fake, fake.releases[tag]))
 
         def listing(self, release_id: int, query: dict[str, list[str]]) -> None:

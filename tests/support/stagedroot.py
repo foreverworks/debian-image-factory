@@ -190,5 +190,5 @@ def make_root(root: Path) -> None:
     os.link(root / "usr/bin/cat", root / "usr/local/share/cat-again")
     os.link(root / "usr/local/share/built", root / "usr/local/share/built-again")
     (root / "var/empty").mkdir()
-    for path in [root, *root.rglob("*")]:
-        os.utime(path, (LATER, LATER), follow_symlinks=False)
+    for one in [root, *root.rglob("*")]:
+        os.utime(one, (LATER, LATER), follow_symlinks=False)

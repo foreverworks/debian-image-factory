@@ -128,6 +128,31 @@ class KitTest(unittest.TestCase):
         self.assertTrue(any("not canonical" in problem for problem in spaced.problems))
         self.assertIsNone(spaced.kernel)
 
+    def staged(self, stages: object, schema: int = 2) -> kit.Kit:
+        """What is made of a kit in two stages whose kit.json says `stages` (its files are not read here)."""
+        files = {name: (hashlib.sha256(name.encode()).hexdigest(), 1) for name in kit.STAGED_FILES}
+        listed = {name: {"sha256": digest, "size": size} for name, (digest, size) in files.items()}
+        document = {"schema": schema, "image": "installer", "kernel": KERNEL, "files": listed, "stages": stages}
+        members = tuple((name, True) for name in kit.STAGED_MEMBERS)
+        return kit.kit_problems(kit.Facts(members, kit.canonical(document), files))
+
+    def test_a_kit_in_two_stages_says_what_they_are(self) -> None:
+        good = {"dropped": [["gcc-14", "1.0", "amd64"]], "stage2": {"probe": "usr/bin/python3"}}
+        found = self.staged(good)
+        self.assertEqual(found.problems, ())
+        digest = hashlib.sha256(b"stage2.squashfs").hexdigest()
+        self.assertEqual(found.stages, kit.Stages(digest, "usr/bin/python3", (("gcc-14", "1.0", "amd64"),)))
+        self.assertEqual(self.staged(good, schema=1).problems, ("kit.json has schema 1, not 2",))
+        bad: list[object] = [
+            None,
+            {"dropped": []},
+            {"dropped": [["gcc-14"]], "stage2": {}},
+            {"dropped": [], "stage2": {"probe": "usr/bin/x; reboot"}},
+        ]
+        for one in bad:
+            with self.subTest(stages=one):
+                self.assertEqual(self.staged(one).problems, ("kit.json does not describe the kit's two stages",))
+
     def test_the_initrd_is_scanned_and_kit_json_searched_for_the_snapshot(self) -> None:
         initrd = writer.initrd(
             [

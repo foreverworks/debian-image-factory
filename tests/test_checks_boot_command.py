@@ -5,6 +5,7 @@ here from a stand-in for QEMU."""
 import hashlib
 import io
 import json
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -12,11 +13,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from debian_image_factory import published, records
-from debian_image_factory.checks import command, vm, vmrun
+from debian_image_factory.build import stages
+from debian_image_factory.checks import command, kit, vm, vmrun
 from debian_image_factory.checks.model import NotRun
 from debian_image_factory.commands import Sources
 from debian_image_factory.planfile import read_plan
-from tests.support import newc
+from tests.support import newc, stagedroot
 from tests.support.ocimage import entry, plan_json
 from tests.support.rootfs import (
     ARCH,
@@ -253,6 +255,58 @@ class BootKindsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("subjects-are-the-kit-files", lines_of(text, "installer")["sbom-complete"])
         self.assertEqual(lines_of(text, "os")["sbom-complete"], "PASSED")
+
+
+@unittest.skipUnless(shutil.which("zstd") and shutil.which("mksquashfs"), "zstd and mksquashfs write the stages")
+class StagedKitTest(unittest.TestCase):
+    """The checks on a kit in two stages, split from the small root of tests/support/stagedroot.py."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "out"
+        self.root.mkdir()
+        source = Path(scratch.name) / "root"
+        source.mkdir()
+        stagedroot.make_root(source)
+        packed = Path(scratch.name) / "kit.tar"
+        table = stagedroot.table()
+        document = stages.staged_kit(str(source), None, stagedroot.EPOCH, "installer", table, str(packed), None)
+        self.digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+        name = published.artifact_name("installer", SUITE, ARCH, KIT_IDENTITY, self.digest, "tar")
+        self.path = packed.rename(self.root / name)
+        files = document["files"]
+        assert isinstance(files, dict)
+        self.subjects = [(name, files[name]["sha256"]) for name in kit.STAGED_FILES]
+        self.planned = [(deb.name, "1.0", deb.architecture) for deb in stagedroot.DEBS]
+        self.held = [one for one in self.planned if one[0] not in ("gcc-14", "perl")]
+
+    def check(self, *checks: str, planned: Sequence[tuple[str, str, str]] | None = None) -> str:
+        image = entry("installer", identity=KIT_IDENTITY, checks=checks, packages=planned or self.planned)
+        (self.root / "plan.json").write_text(plan_json({"installer": image}))
+        (self.root / published.records_name_for(self.digest)).write_text(
+            sbom_line(self.path.name, self.digest, self.held, more_subjects=self.subjects)
+        )
+        out = io.StringIO()
+        line = f"FACTORY-REPORT kernel={stagedroot.KERNEL} machine-id={'a' * 32} ssh=none state=running"
+        booted = vm.boot_of(0, f"{line} stage2={self.subjects[-1][1]} tool=ok\n", 600)
+        effects = command.Effects(boot_installer=Boots([booted]).installer)
+        command.test_command(self.root, checks, Sources(), out, effects)
+        return out.getvalue()
+
+    def test_every_check_reads_both_stages(self) -> None:
+        checks = ("installer-boot", "no-build-snapshot", "no-machine-identity", "package-set", "sbom-complete")
+        found = lines_of(self.check(*checks), "installer")
+        self.assertEqual(found, dict.fromkeys(checks, "PASSED"))
+
+    def test_a_dropped_package_must_be_one_the_plan_has(self) -> None:
+        planned = [one for one in self.planned if one[0] != "gcc-14"]
+        said = self.check("package-set", planned=planned)
+        self.assertIn("dropped-packages-were-planned: gcc-14 1.0 (amd64) is dropped and not in the plan", said)
+
+    def test_a_package_the_split_did_not_drop_is_still_missed(self) -> None:
+        said = self.check("package-set", planned=[*self.planned, ("jq", "1.7", "amd64")])
+        self.assertIn("jq 1.7 (amd64) is in the plan and not in the image", said)
 
 
 if __name__ == "__main__":

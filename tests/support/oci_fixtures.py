@@ -23,6 +23,7 @@ from input_lock.records import (
 )
 
 from debian_image_factory import __version__, oci, ocilayout, published, records
+from debian_image_factory.build import initrd
 from tests.support.definitions import example_lock
 
 IDENTITY: Final = "c3" * 32
@@ -117,11 +118,14 @@ def records_text(
     checks: Sequence[tuple[str, TestOutcome]],
     entries: Sequence[str] = (),
     finished: str = FINISHED,
+    more_subjects: Sequence[tuple[str, str]] = (),
 ) -> str:
-    """The records file of one artifact: its provenance, its SBOM, then one test result per check, in order."""
+    """The records file of one artifact: its provenance, its SBOM, then one test result per check, in order.
+    `more_subjects` are the files inside it that its provenance and SBOM name after it."""
     lock = example_lock()
+    subjects = [subject(name, digest), *(subject(one, sha256) for one, sha256 in more_subjects)]
     provenance = records.provenance_statement(
-        subjects=[subject(name, digest)],
+        subjects=subjects,
         image=image,
         params={},
         definition=SOURCE,
@@ -159,10 +163,41 @@ def records_text(
     return "".join(
         [
             records.record_lines([provenance]),
-            records.record_lines([statement([subject(name, digest)], SPDX_PREDICATE, document)]),
+            records.record_lines([statement(subjects, SPDX_PREDICATE, document)]),
             *(result_line(name, digest, check, outcome) for check, outcome in checks),
         ]
     )
+
+
+def make_staged_kit(
+    out: Path, *, remote: str | None = "github:example/images", stage2: bytes = b"squashfs", drop_subject: bool = False
+) -> Built:
+    """An installer kit in two stages in `out/` with its records, its files made up but for kit.json, which
+    describes them. With `drop_subject` the records leave stage 2 out."""
+    out.mkdir(parents=True, exist_ok=True)
+    contents = {"vmlinuz": b"kernel", "initrd.zst": b"stage 1", "stage2.squashfs": stage2}
+    files = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)} for name, data in contents.items()}
+    second = {"probe": None, "top": ["usr"]}
+    described: dict[str, object] = {"dropped": [], "remote": remote, "stage1": {}, "stage2": second}
+    manifest = initrd.canonical_json(
+        {"schema": 2, "image": "installer", "kernel": "6.12", "files": files, "stages": described}
+    )
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in (("kit.json", manifest), *contents.items()):
+            archive.addfile(initrd.kit_member(name, len(data), 0), io.BytesIO(data))
+    digest = hashlib.sha256(raw.getvalue()).hexdigest()
+    name = published.artifact_name("installer", "trixie", "amd64", IDENTITY, digest, "tar")
+    (out / name).write_bytes(raw.getvalue())
+    subjects = [(one, str(facts["sha256"])) for one, facts in files.items()]
+    records_file = out / published.records_name_for(digest)
+    records_file.write_text(
+        records_text(
+            name, digest, image="installer", kind="installer", identity=IDENTITY, checks=(),
+            more_subjects=subjects[:-1] if drop_subject else subjects,
+        )
+    )  # fmt: skip
+    return Built(out / name, digest, IDENTITY, name, records_file)
 
 
 def make_core_file(

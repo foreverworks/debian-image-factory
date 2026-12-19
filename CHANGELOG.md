@@ -19,6 +19,21 @@
 - `builtin:file` with `unpack = true` accepts a tarball whose first member is the root entry `./` (GitHub's
   `actions-runner-linux-x64` tarball is one): the entry is skipped, as a member that strips to nothing is. Absolute
   names, `..` and empty names are still refused.
+- An installer can be built in two stages, declared in a `[stages.<image>]` table (DESIGN 8.1): a small boot stage (the
+  kernel and `initrd.zst`) and everything else as `stage2.squashfs`, which stage 1 finds (on an EFI system partition,
+  as a GitHub release asset named by its digest, or pushed to `/run/factory/stage2.squashfs`), checks against the
+  sha256 baked into it, and overlays on itself. The table says which packages, kernel modules, firmware and paths
+  stage 1 holds, what neither stage carries, what each must hold and a budget in MiB for each; a build that misses a
+  required item or a budget fails and says what is where. The kit then has schema 2 and holds `kit.json`, `vmlinuz`,
+  `initrd.zst` and `stage2.squashfs`, all named by the provenance and the SBOM.
+- `test` reads both stages as one root, and `installer-boot` boots stage 1, has stage 2 mounted and runs a program only
+  stage 2 has. `verify` holds a two-stage kit's files to the subjects of its records. `publish` to the GitHub
+  repository the table names as `remote` also puts stage 2 in the release `stage2-<first 16 hex of its sha256>`,
+  which never becomes the repository's latest release.
+- An installer without the table is the same bytes under the same identity as before. The table, a revision of its
+  own and the two extra tools (`zstd`, `libzstd1`) are in the recipe of images that have one, and nowhere else.
+- The builder image has `zstd`. An older one still builds everything but an installer in two stages, which says so.
+  Testing one needs the `zstd` command on the machine that runs `test`.
 - An image whose `apt_sources` is `baseline` or `baseline-except-security` writes `Check-Valid-Until: no` beside each
   `Snapshot:`, so `apt-get update` on it keeps working after the snapshot's `trixie-updates` Release expires, seven
   days after the baseline.

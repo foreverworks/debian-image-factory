@@ -131,7 +131,7 @@ own requirements.
 | `core` | snapshot indices, the core package list, hooks, files | rootfs tarball, SBOM, provenance |
 | `oci` | parent rootfs (core or an OCI parent), packages, modules, OCI config | OCI image layout (one layer for the base, one added layer per child), SBOM, provenance |
 | `incus` | parent rootfs, packages, modules, the factory's NoCloud templates | `metadata` tarball plus `rootfs.squashfs`, their Incus fingerprint, SBOM, provenance |
-| `installer` | parent rootfs, kernel and tool packages, hooks | boot kit: kernel, initrd holding the whole system, `kit.json`; SBOM, provenance |
+| `installer` | parent rootfs, kernel and tool packages, hooks, the `[stages]` table when it has one | boot kit: kernel, initrd holding the whole system (or a small initrd and a squashfs with the rest, 8.1), `kit.json`; SBOM, provenance |
 | `os` | parent rootfs, kernel, bootloader and host packages, apt sources policy, hooks | OS root filesystem tarball, SBOM, provenance |
 | `test` | an artifact and the checks its image requires | one in-toto test result per check, on the artifact digest |
 | `publish` | built artifacts and their records, targets | pushed images and files, identity tags or names, records attached |
@@ -188,7 +188,9 @@ own requirements.
   the layer writer against an empty parent state. An installer is a kit (8.1): its one kernel, the
   whole root as a newc initrd with `/init` linking to `/sbin/init`, and `kit.json`, written by a
   second standard-library program run by the builder's python3, which the package also imports to
-  read an initrd back. These artifacts name nothing of their own ancestry, so a child reads its
+  read an initrd back. An installer with a `[stages]` table (8.1) is packed by a third program instead, a
+  directory of the package's own modules the builder's python3 runs: it splits the finished root and writes
+  the kit in two stages. These artifacts name nothing of their own ancestry, so a child reads its
   parent's ancestors from the parent's provenance.
 - **Hooks and modules run with no network.** Everything they may use was fetched and verified
   before the build started and is handed to them as files plus `LOCK_*` environment variables
@@ -293,6 +295,9 @@ subsection below is that design, and nothing in it is published yet.
   stdlib packages, zlib1g and liblzma5 included), at the versions in the packaged `tools.json`,
   which an integration test compares with the built image. Tools that only fetch, verify, sign or push (gnupg, oras, curl, cosign) are
   not: a new oras never rebuilds an image.
+- **An installer in two stages needs two more tools**, `zstd` and `libzstd1` (8.1). They are a list of their
+  own (`tools.STAGE_TOOL_PACKAGES`, `stage-tools.json`), in the recipe of images with a `[stages]` table only,
+  so adding them moved no other identity, and the builder is asked for them only when such an image is built.
 - **Planning needs apt and gpgv, not the builder.** `plan` runs apt-get and gpgv as an ordinary
   user, so it works on any Debian or Ubuntu machine as well as inside the builder; the plan's bytes
   are the same on each (an integration test plans on the host and in the builder and compares).
@@ -513,6 +518,8 @@ rejects a definition whose tree has a cycle, a child whose kind cannot derive fr
 `oci` child of an `incus` image, for example), or a lock entry whose `used_by` names an image the
 definition lacks.
 
+An installer may also have a `[stages.<image>]` table, which builds it in two stages (8.1).
+
 `apt_sources` decides what the image's own apt configuration points at:
 
 | Value | Sources written into the image | Snapshot in its identity |
@@ -683,7 +690,9 @@ recipe digest = sha256(canonical_json({
   "files":      { path: {sha256, mode} } of every hook, module script and file in the trees it references,
   "params":     { name: value } of the parameters it reads,
   "debian":     suite, components, architecture, source_date_epoch,
-  "baseline":   the baseline snapshot, only when apt_sources points at it, else null
+  "baseline":   the baseline snapshot, only when apt_sources points at it, else null,
+  "stages":     { revision, table }: the image's [stages] table and the revision of the code that splits by
+                it; the key is absent for an image without one
 }))
 ```
 
@@ -698,7 +707,7 @@ recipe digest = sha256(canonical_json({
   factory writes raises the engine revision, and the tests enforce it (section 12).
 - **The definition's commit is not an input.** A commit of the repository that holds the definition
   changes the identity only through what the definition says and the files it references (the
-  `files` and `image` fields above). The commit itself is written into an OCI manifest's annotations
+  `files`, `image` and `stages` fields above). The commit itself is written into an OCI manifest's annotations
   (5.3), so it is a byte input and never an identity input.
 - **The build snapshots are not an input.** It decides which versions the resolver picks, and those
   versions are in `packages`. It never reaches the bytes (5.3, 6.2), so it has no reason to be in
@@ -711,7 +720,11 @@ recipe digest = sha256(canonical_json({
 - **Canonical JSON** is sorted keys, no whitespace, UTF-8. The definition enters parsed, not as
   bytes, so reformatting `factory.toml` or reordering its keys never rebuilds anything; the
   referenced files enter by content. Lists that are sets (`packages`, `components`) enter sorted, so
-  reordering them rebuilds nothing either; `hooks` keep their order, which is the order they run in.
+  reordering them rebuilds nothing either; `hooks` keep their order, which is the order they run in. Every
+  list of a `[stages]` table is a set.
+- **The stages revision** (`stagetable.REVISION`) is to a `[stages]` table what the engine revision is to every
+  image: a change to the split's code or to the mount script that alters a two-stage kit's bytes raises it, and
+  only images with a table rebuild. A unit test holds the mount script and its unit to the revision.
 
 ### 7.2 Resolving before building
 
@@ -922,6 +935,7 @@ The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pur
 | Another image added to an entry's `used_by` | nothing for the images already listed; the added image, which now installs the entry, and its children |
 | A module's table (`use`, `prefix` or any other key) | the images that use the module and their children |
 | A hook file's content | that image and its children |
+| A `[stages.<image>]` table (added, removed or changed, its budgets and required items included) | that image |
 | `factory.toml` reformatted, comments edited, keys reordered | nothing |
 | A parameter flipped | the images that read it and their children |
 | A new commit of the definition's repository that changes nothing the identity reads | nothing: the artifact an earlier commit built is reused, and its `org.opencontainers.image.revision` names that commit (5.3) |
@@ -1003,7 +1017,7 @@ the rare case inputs cannot see (an archive key rotation, say).
 | core | `core-trixie-amd64-<identity16>-<digest12>.tar.gz` | sha256 of the file | gzip |
 | oci | `oci-base-trixie-amd64-<identity16>-<digest12>.oci/`, an OCI image layout directory, pushed to a registry | image manifest digest | layers `application/vnd.oci.image.layer.v1.tar+gzip` |
 | incus | `<name>.incus.tar.gz` (metadata.yaml, templates) and `<name>.rootfs.squashfs` | Incus fingerprint: sha256 of the metadata file followed by the rootfs file | gzip tarball, squashfs with its gzip compressor |
-| installer | `installer-trixie-amd64-<identity16>-<digest12>.tar`, a kit: exactly `kit.json`, `vmlinuz`, `initrd.img`, in that order, mode 0644, owned by 0:0 with no names, time stamped `source_date_epoch` | sha256 of the kit tarball; `vmlinuz` and `initrd.img` follow it as subjects, by sha256 | initrd gzip -9 -n, kit tarball uncompressed |
+| installer | `installer-trixie-amd64-<identity16>-<digest12>.tar`, a kit: exactly `kit.json`, `vmlinuz`, `initrd.img` (in two stages: `kit.json`, `vmlinuz`, `initrd.zst`, `stage2.squashfs`), in that order, mode 0644, owned by 0:0 with no names, time stamped `source_date_epoch` | sha256 of the kit tarball; every file after `kit.json` follows it as a subject, by sha256 | initrd gzip -9 -n (in two stages: zstd -19, and a squashfs with its zstd compressor), kit tarball uncompressed |
 | os | `os-trixie-amd64-<identity16>-<digest12>.tar.gz`, the whole root filesystem as a PAX tar sorted by path, parents first, numeric owners and no names, times clamped to `source_date_epoch` | sha256 of the file | gzip -9 -n |
 
 A kit's `vmlinuz` is the image's one kernel, `/boot/vmlinuz-<kver>` (a root with none or several fails
@@ -1013,7 +1027,86 @@ kept as newc hard links, device nodes and symbolic links kept, no xattrs, and `/
 `/sbin/init`. `kit.json` is canonical JSON and a newline:
 `{"files":{"initrd.img":{"sha256":"..","size":N},"vmlinuz":{..}},"image":"<image>","kernel":"<kver>","schema":1}`.
 
-Compression is gzip, or the format the target ecosystem reads by default, for everything published.
+#### An installer in two stages
+
+An installer that is started by kexec has to fit, loaded, in the memory of the system that starts it: the
+compressed initrd is there more than once while the kernel takes over. A whole installer does not fit in a rescue
+system of 1 GiB. A `[stages.<image>]` table splits it: **stage 1** is the kernel and a small initrd that
+boots, brings the network up, answers logins and mounts **stage 2**, a squashfs with everything else. Nothing
+switches root: stage 2 is overlaid on stage 1's own top-level directories.
+
+```toml
+[stages.installer]
+remote = "github:example/images"           # optional: where stage 1 can fetch stage 2
+
+[stages.installer.drop]                     # in neither stage
+packages = ["gcc(-[0-9]+)?", "make"]       # regular expressions on the whole package name
+paths = ["usr/share/doc/**", "boot/vmlinuz-*", "boot/initrd.img-*"]
+
+[stages.installer.stage1]
+packages = ["systemd-sysv", "udev", "kmod", "mount", "util-linux", "coreutils", "dash", "openssh-server", "curl"]
+cut = ["perl-base", "debconf"]             # never entered by the closure of the packages above
+modules = ["drivers/net/ethernet/intel/**", "fs/squashfs/**", "fs/overlayfs/**", "drivers/block/loop.ko*"]
+firmware = ["rtl_nic/**"]
+paths = ["etc/**", "var/lib/dpkg/status"]
+budget_mib = 44
+
+[stages.installer.stage1.required]
+modules = ["e1000e", "squashfs"]
+paths = ["usr/sbin/sshd"]
+
+[stages.installer.stage2]
+paths = ["usr/lib/x86_64-linux-gnu/gconv/**"]  # stays in stage 2 though a stage 1 package lists it
+budget_mib = 190
+
+[stages.installer.stage2.required]
+paths = ["usr/bin/python3"]
+
+[stages.installer.stage2.required.if_package]
+zfsutils-linux = ["usr/sbin/zpool"]        # required when the image has the package
+```
+
+- **Where a path goes.** Stage 1 holds the files of its packages' Depends and Pre-Depends closure, the module
+  trees (globs under `usr/lib/modules/<kernel>/kernel`) with every module they need by `modules.dep`, the
+  firmware (globs under `usr/lib/firmware`, a link with its target), the paths, every top-level entry, the
+  directories mounted over at boot (`/dev`, `/proc`, `/run`, `/sys`, `/tmp`), device nodes and the module
+  indexes. Stage 2 holds the rest. A hard link group is whole in one stage, and no file is in both. Globs are
+  on the root's paths: `**` any characters, `*` any but `/`, `?` one but `/`.
+- **What is dropped** leaves by dpkg's own file lists: a file goes when only dropped packages list it, with
+  their alternatives, info files and trigger interests, and dpkg's status is rewritten to say what is left.
+  kit.json lists the dropped packages, which is how `package-set` still holds the image to its plan, and the
+  SBOM lists what is there. The parent's paths that went are in `removedFromParent`, as for any child.
+- **Required items are checks, never inclusions.** A build fails when a stage lacks a required module (one built
+  into the kernel is there) or path (a link needs its target in the same stage), and the message says where it is
+  instead: the other stage, dropped, or not in the image. What the mount script itself runs is required of
+  stage 1 whatever the table says. A budget that is passed fails with both stages' sizes; stage 1's is
+  `vmlinuz` plus `initrd.zst`, what a kexec loads.
+- **The kit** has schema 2: `kit.json`, `vmlinuz`, `initrd.zst` (the newc archive of 8.1, of stage 1's paths),
+  `stage2.squashfs`. kit.json adds `stages`: the dropped packages (name, version, architecture), `remote`, each
+  stage's budget and its size `packed` and `unpacked`, stage 2's `top` directories and its `probe`, the
+  program the boot check runs (the first of `stage2.required.paths`, by name, that is an executable in a bin or
+  sbin directory).
+- **Stage 1 names its stage 2.** Stage 2 is written first and its sha256 goes into stage 1
+  (`/etc/factory/stage2.env`), so the digest of stage 1 covers stage 2, and a stage 1 mounts only the stage 2 it
+  was built with, wherever the file comes from.
+- **The mount script**, `/usr/lib/factory/stage2.sh`, run at boot by `factory-stage2.service`, tries its sources in
+  order, and puts the file in RAM and checks its sha256 before it mounts anything: `esp`, the file
+  `factory/stage2-<first 16 hex of the digest>.squashfs` on an EFI system partition; `remote`, through a driver,
+  of which there is one, `github:<owner>/<repository>`, the asset `stage2.squashfs` of the release
+  `stage2-<first 16 hex>`; `push`, which waits for a file at `/run/factory/stage2.squashfs` (written as
+  `.part` and renamed) and says in `/run/factory/stage2.waiting` that it waits, or that it refused one. A line in
+  `/etc/factory/stage2.sources`, which whoever boots the kit can add to the RAM disk, restricts or reorders them.
+  Then each top-level directory of stage 2 gets an overlay (stage 1 first, stage 2 below, writes in RAM), systemd
+  and udev read what is new, and `/run/factory/stage2.done` holds the digest.
+- **Publishing.** The kit is one artifact as always, and its records' subjects are the kit, `vmlinuz`, `initrd.zst`
+  and `stage2.squashfs`; `verify` holds the files inside the kit to them. `publish` to the repository `remote`
+  names also writes stage 2 to its release, before the kit. `prune` does not delete those releases: an
+  installer that was booted from media may still ask for one.
+- **An image in stages is no parent**: what a child would add belongs to one of the stages, and the definition
+  check refuses it.
+
+Compression is gzip, or the format the target ecosystem reads by default, for everything published, but for the two
+stages of an installer, which only a kernel reads and whose size is the point.
 zstd per image (`compression = "zstd"`), for consumers who control every reader, is planned; until a
 release builds it, the definition check refuses it rather than build gzip in its place. The
 OS image's own initramfs keeps whatever its Debian packages configure, since the installed system
@@ -1024,9 +1117,8 @@ part: `zstd -19 -T1 --no-check` of the uncompressed tar from the builder gives t
 tar, because the output depends on the zstd version (pinned by the builder's package list) and the level and
 thread count (fixed). The rest is every reader, and none of it is free:
 
-- the builder gains the `zstd` package, so `tools.json` and the builder identity move, and with them every
-  recipe digest and every image's identity: that is one planned flag day, to be taken with a release that
-  needs it, not alongside other work;
+- the builder has the `zstd` package, for an installer in two stages, in a list of its own that only such an image
+  has in its recipe (5.4); an image with `compression = "zstd"` would take the same list into its own;
 - Debian 13's python3 is 3.13, whose standard library has no zstd (`compression.zstd` arrives in 3.14, and
   the floor is 3.13), so every Python reader of an OS tarball shells out to `zstd -dc`: the builder's
   `layer.py unpack` of an OS parent, `checks/tarball.py`'s scan on the host that runs `test`, and
@@ -1745,7 +1837,7 @@ Each runs on the exact artifact and emits one test result.
 
 | Check | Kinds | Proves |
 |---|---|---|
-| `package-set` | all | the image's dpkg status equals the plan's resolved set |
+| `package-set` | all | the image's dpkg status equals the plan's resolved set, less the packages a kit in two stages says it dropped, each of which the plan must have |
 | `locked-inputs` | all with lock entries | every entry the image uses is installed at its locked version (dpkg for `apt` entries, the module's own version probe otherwise); a keyring a `signed_by` names is a trust root, listed as passed and not installed; a probe runs in the image as a container, for Incus from a tarball of its squashfs rootfs |
 | `no-machine-identity` | all | `/etc/machine-id` absent, empty or `uninitialized`; no `/var/lib/dbus/machine-id`, no SSH host keys, no private key block and no credential token of a documented shape (GitHub, AWS, Slack, npm, PyPI, GitLab) in any plain file, `/usr/share/doc`, `man` and `info` included (only compressed documentation is skipped; executables are searched for keys only), no random seed, no cloud-init instance state, no `/etc/hostname` content, no `/etc/resolv.conf` file (a symlink, as systemd-resolved makes, is fine). For OCI the files are those of the layers merged with whiteouts applied, except that a private key or token in a layer counts even when a later layer deletes it, because it still ships |
 | `two-clones` | all | two instances of the artifact share no identity: machine IDs and SSH host keys, where present, differ. Core and OCI run as two rootless containers, Incus as two instances, the installer and OS as two VMs (the boots of `installer-boot` and `os-boot`, run at once), each reporting its machine ID and host key digest |
@@ -1756,7 +1848,7 @@ Each runs on the exact artifact and emits one test result.
 | `byte-equal` | all, optional | two builds from the same inputs, in one run (so of one definition commit, which an OCI manifest's annotations carry, 5.3), give the same digest; WARNED, never FAILED, when they differ. The check does not rebuild: it compares the artifact with the same image built again, an output directory given with `test --twin DIR` (the artifacts whose names agree up to the digest). Without a twin it is not run, and an image lists it in its `[checks]` to require one. Proof that a kind is byte-equal is the release tier's integration tests (section 12), which build twice from one plan |
 | `oci-run` | oci | runs under rootless Docker: declared user and entrypoint, `cmd` exits 0 |
 | `incus-boot` | incus | in an Incus host inside a VM: cloud-init finishes through NoCloud from both `cloud-init.user-data` and `user.user-data`, creates the user, runs commands, an IPv4 address is reported, all still true after a restart |
-| `installer-boot` | installer | kit.json matches the kit's files; QEMU boots `vmlinuz` with `initrd.img` from RAM (`console=ttyS0`) to a serial report; the running kernel is kit.json's |
+| `installer-boot` | installer | kit.json matches the kit's files; QEMU boots `vmlinuz` with `initrd.img` from RAM (`console=ttyS0`) to a serial report; the running kernel is kit.json's. A kit in two stages boots `initrd.zst` with stage 2 pushed to it, and the report must say that the kit's own stage 2 is mounted and that a program only it has ran |
 | `os-boot` | os | the test harness lays the root filesystem onto a scratch GPT disk (an ESP with the OS's own `grub-mkstandalone` image, an ext4 root labelled `factory-root` from the tarball), OVMF boots it to multi-user (`degraded` warns), installed and running kernel match, first boot creates a machine ID and, with openssh-server, host keys |
 
 Failed, cancelled or incomplete checks leave the artifact a candidate; the consumer's pins do not
@@ -1872,6 +1964,12 @@ looks for its own, never for a change in the whole daemon.
   the registry's records and tags removed with the image, a registry or release that refuses a delete
   reported per artifact with exit 1, and the exit codes. Integration: the same against zot and the
   distribution registry.
+- An installer in two stages: the split of a small root (closure, cuts, providers, module and firmware
+  dependencies, hard links, dropped packages with their alternatives and dpkg records), every message of a
+  required item or budget that is not met, the kit written twice by the program directory the builder runs and
+  compared byte for byte, the checks' readers on it, and the mount script under sh with its commands replaced
+  by recorders: each source, a digest that does not match, a run that fails half way, a second run. The tests
+  that write a kit need zstd and mksquashfs and skip without them.
 - Release publishing: every asset uploaded under a `.partial-` name and renamed, the records last, a
   failed rename or a short upload leaving nothing a lookup reads, a leftover deleted by the next publish.
 
@@ -1941,7 +2039,10 @@ commit with its version.
   `systemctl is-system-running --wait`) that writes one `FACTORY-REPORT` line to `/dev/ttyS1` and powers
   off (a second serial port QEMU keeps in its own file, so the kernel's console messages cannot split the line), and a drop-in that makes `multi-user.target` want it. Both boots of `two-clones` run at once and
   also serve the boot check. A failed boot check keeps each boot's serial log beside the artifact and
-  names its last lines in the result. `tests/integration/test_boot_checks.py` builds a small OS root and
+  names its last lines in the result. For a kit in two stages a third credential is the unit that pushes stage 2,
+  which the harness appends to the RAM disk as a second archive;
+  `tests/integration/test_stages_build.py` builds such an installer twice, compares the bytes, boots it, and
+  builds two whose tables cannot hold. `tests/integration/test_boot_checks.py` builds a small OS root and
   kit with mmdebstrap and boots both; under TCG each pair of boots takes under a minute.
 - An Incus host for `incus-boot` and `two-clones` on Incus images: `scripts/incus-vm` boots Debian 13's
   genericcloud image (pinned by build directory and SHA512SUMS) under QEMU in a privileged docker
@@ -2019,6 +2120,7 @@ has to show.
 | **Optional signing** of records (8.3) | built, in 0.7.0 and later | records signed keyless or with a key verify with `verify`; an unsigned record stays valid |
 | **Parallel builds** (`build --jobs`, 9.1) | built, in 0.7.0 and later | the artifacts, digests and records equal a serial build's |
 | **The boot checks' VM image published with each release**, signed by digest (5.4) | built, in 0.9.0 and later | the release notes name its digest; `test --vm-image <reference>@sha256:...` boots the installer and OS kinds in it |
+| **An installer in two stages** (8.1) | built, after 0.9.0 | two builds give the same bytes; a missing module or a budget passed fails the build by name; stage 1 boots, mounts stage 2 and runs a program only it has |
 | **The published builder pinned in the `.pyz`** (5.4) | planned | a stranger's build uses exactly the builder the release published |
 | **`--builder host`, zstd compression** (9.1, 8.1) | planned | no criteria written yet |
 | **1.0**: docs for strangers, a full example repository | planned; it needs at least one real deployment that has run every kind through its own promotion | the README's quick start works on a clean machine |

@@ -13,7 +13,14 @@ from input_lock.records import PROVENANCE_PREDICATE, envelope, jsonl, provenance
 from debian_image_factory import commands, github, incus, publish, published, targets
 from tests.support import fake_github
 from tests.support.fake_github import OWNER, REPO, Fake, Stored
-from tests.support.oci_fixtures import IDENTITY, make_core_file, make_image, records_text, result_line
+from tests.support.oci_fixtures import (
+    IDENTITY,
+    make_core_file,
+    make_image,
+    make_staged_kit,
+    records_text,
+    result_line,
+)
 
 TARGET = published.ReleaseTarget(OWNER, REPO, "v1")
 ADDRESS = f"github-release://{OWNER}/{REPO}@v1"
@@ -76,6 +83,45 @@ class ReleaseCase(unittest.TestCase):
 
     def uploads(self) -> int:
         return len([line for line in self.fake.log if line.startswith("POST /upload")])
+
+
+class StagedKitTest(ReleaseCase):
+    """An installer in two stages whose stage 1 fetches stage 2 from the repository it is published to."""
+
+    TAG = "stage2-" + hashlib.sha256(b"squashfs").hexdigest()[:16]
+
+    def test_stage_2_goes_where_stage_1_looks_for_it_before_the_kit(self) -> None:
+        kit = make_staged_kit(self.out)
+        said = self.publish()
+        self.assertEqual(self.fake.assets(self.TAG), {"stage2.squashfs": b"squashfs"})
+        self.assertEqual(sorted(self.assets()), sorted([kit.name, kit.records.name]))
+        where = f"github-release://{OWNER}/{REPO}@{self.TAG}"
+        self.assertLess(said.index(f"{where}: stage2.squashfs uploaded"), said.index(f"{kit.name} uploaded"))
+        uploads = self.uploads()
+        self.assertIn(f"{where}: stage2.squashfs already there", self.publish())
+        self.assertEqual(self.uploads(), uploads)
+
+    def test_its_release_never_becomes_the_latest(self) -> None:
+        make_staged_kit(self.out)
+        self.publish()
+        self.assertEqual(self.fake.not_latest, [self.TAG])
+
+    def test_another_stage_2_under_that_name_fails_before_the_kit_is_published(self) -> None:
+        make_staged_kit(self.out)
+        self.publish()
+        self.fake.releases[self.TAG].assets[0].data = b"tampered"
+        self.fake.releases["v1"].assets.clear()
+        with self.assertRaisesRegex(commands.Failed, "stage2.squashfs holds sha256 .* nothing was overwritten"):
+            self.publish()
+        self.assertEqual(self.assets(), {})
+
+    def test_a_kit_that_fetches_from_elsewhere_or_nowhere_only_publishes_itself(self) -> None:
+        make_staged_kit(self.out, remote="github:someone/else")
+        said = self.publish()
+        self.assertIn(f"its stage 2 is fetched from github-release://someone/else@{self.TAG}, which is not", said)
+        make_staged_kit(self.root / "alone", remote=None)
+        self.assertNotIn("stage 2", self.publish(self.root / "alone"))
+        self.assertEqual(list(self.fake.releases), ["v1"])
 
 
 class PublishTest(ReleaseCase):

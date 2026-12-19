@@ -19,7 +19,7 @@ from debian_image_factory import cli, commands, definition, ocilayout, publish, 
 from tests.support import fake_registry
 from tests.support.definitions import CORE, HEADER, as_lock, child, entry_of, example_lock, example_lock_data
 from tests.support.fake_registry import Fake
-from tests.support.oci_fixtures import IDENTITY, Built, make_core_file, make_image, result_line
+from tests.support.oci_fixtures import IDENTITY, Built, make_core_file, make_image, make_staged_kit, result_line
 
 DEFINITION: Final = HEADER + CORE + child("app", "oci", "core")
 REQUIRED: Final = definition.required_checks(definition.parse(DEFINITION), "app", False)
@@ -253,6 +253,14 @@ class FileTest(VerifyBase):
         said = self.run_verify(str(built.layout))
         self.assertIn(f"{built.layout}: verified", said)
         self.assertIn(f"core identity {IDENTITY}", said)
+
+    def test_a_kit_in_two_stages_verifies_when_its_records_name_both(self) -> None:
+        built = make_staged_kit(self.root / "out")
+        self.assertIn(f"{built.layout}: verified", self.run_verify(str(built.layout)))
+        partial = make_staged_kit(self.root / "partial", drop_subject=True)
+        found = self.problems(str(partial.layout))
+        self.assertEqual(len([line for line in found if "then initrd.zst, then stage2.squashfs by sha256" in line]), 2)
+        self.assertIn("https://slsa.dev/provenance/v1: the subjects are", "\n".join(found))
 
     def test_a_file_whose_bytes_changed_has_no_records(self) -> None:
         built = make_core_file(self.root / "out")

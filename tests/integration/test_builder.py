@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from debian_image_factory.tools import builder_tools, parse_tools
+from debian_image_factory.tools import STAGE_TOOL_PACKAGES, builder_tools, parse_tools, stage_tools
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 BUILDER = str(ROOT / "scripts" / "builder")
@@ -37,6 +37,8 @@ class BuilderTest(unittest.TestCase):
     def test_tool_versions_equal_tools_json(self) -> None:
         built = parse_tools(json.loads(run(BUILDER, "tools", "--tag", self.tag)))
         self.assertEqual(built, builder_tools())
+        stages = parse_tools(json.loads(run(BUILDER, "stage-tools", "--tag", self.tag)), STAGE_TOOL_PACKAGES)
+        self.assertEqual(stages, stage_tools())
 
     def test_spike_core_resolves_the_requested_packages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

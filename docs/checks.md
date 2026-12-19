@@ -59,6 +59,10 @@ unplanned, or one that is missing, is caught.
 PASSED when the two sets are equal. FAILED when they differ, naming the extra and the missing
 packages. It reports one test, named like the check.
 
+A kit in two stages may have dropped packages the plan installed (`drop.packages` of its `[stages]` table). kit.json
+lists them, the check takes them off the plan's set, and one more test, `dropped-packages-were-planned`, fails when
+it lists a package the plan does not have.
+
 ## locked-inputs
 
 Kinds: all that use lock entries (a core has none, so it has nothing to ask there).
@@ -160,7 +164,8 @@ PASSED when nothing is missing and nothing is listed that is not there. FAILED o
 differences.
 
 For an installer kit the test `subjects-are-the-kit-files` also holds the SBOM statement's subjects to
-the kit tarball first, then `vmlinuz` and `initrd.img`, by the sha256 of the bytes the kit holds.
+the kit tarball first, then `vmlinuz` and `initrd.img` (`vmlinuz`, `initrd.zst` and `stage2.squashfs` for a kit in
+two stages), by the sha256 of the bytes the kit holds.
 
 ## ancestry
 
@@ -296,7 +301,16 @@ and writes one `FACTORY-REPORT` line (running kernel, machine ID, SSH host key d
 a second serial port (`ttyS1`, apart from the console, so the kernel's messages cannot split the line; 0.6.3 and earlier wrote to the console), then
 powers off, and a drop-in that makes `multi-user.target` want it. The artifact is
 never changed. The tests are `kit-json-matches-files` (the members are what kit.json lists),
-`report-arrived` and `running-kernel-is-the-kit-kernel`. From 0.7.0 a boot that does not report names why (QEMU's exit status, and whether a half-written report line
+`report-arrived` and `running-kernel-is-the-kit-kernel`.
+
+A kit in two stages boots `initrd.zst`, followed in the same RAM disk by a second archive with `stage2.squashfs`, and
+a third credential is a unit that moves it to `/run/factory/stage2.squashfs`, where the kit's own mount script waits for
+a push. Two tests are added: `stage-2-is-mounted` (the script checked and mounted the stage 2 whose sha256 kit.json
+lists) and `stage-2-tool-runs` (the first program of the definition's `stage2.required.paths` runs with `--version`;
+a warning when the definition requires none). The file checks read both stages as one root, which needs the `zstd`
+command on the machine that runs `test`.
+
+From 0.7.0 a boot that does not report names why (QEMU's exit status, and whether a half-written report line
 reached the port) and the end of its console log, and the whole log is kept beside the kit as `<kit>.boot-<n>.serial.log`. The
 check is not run when docker or the boot image is missing. Build the image with `scripts/builder vm`, or, from
 release 0.9.0, pull the one the release publishes (`docker pull ghcr.io/foreverworks/debian-image-factory-vm:vX.Y.Z@sha256:<digest>`,

@@ -2,12 +2,17 @@
 `installer-boot`, `os-boot` and `two-clones` results."""
 
 import base64
+import io
 import re
 import subprocess
+import tempfile
 import unittest
 from collections.abc import Sequence
+from pathlib import Path
 
+from debian_image_factory.build import initrd
 from debian_image_factory.checks import vm, vmrun
+from debian_image_factory.checks.kit import Stages
 
 KERNEL = "6.12.0-1-amd64"
 
@@ -70,6 +75,42 @@ class CredentialsTest(unittest.TestCase):
         self.assertNotIn("ttyS0", vm.REPORT_SCRIPT)  # the console carries kernel messages that split a line
         with self.assertRaises(ValueError):
             vm.unit_quoted('echo "x"')
+
+
+class StagedBootTest(unittest.TestCase):
+    """What the harness adds for a kit in two stages."""
+
+    STAGES = Stages("ee" * 32, "usr/bin/python3", ())
+
+    def test_a_unit_pushes_stage_2_and_the_report_says_what_came_of_it(self) -> None:
+        self.assertEqual(vm.report_script(None), vm.REPORT_SCRIPT, "a kit in one piece is asked what it always was")
+        self.assertNotIn("stage2", vm.REPORT_SCRIPT)
+        script = vm.report_script(self.STAGES)
+        self.assertIn("stage2=$(cat /run/factory/stage2.done 2>/dev/null || echo none); ", script)
+        self.assertIn("if /usr/bin/python3 --version >/dev/null 2>&1; then tool=ok; else tool=exit-$?; fi", script)
+        self.assertIn("tool=none", vm.report_script(Stages("ee" * 32, None, ())))
+        self.assertEqual(subprocess.run(["sh", "-n", "-c", script], check=False).returncode, 0)
+        named = dict(vm.credentials(self.STAGES))
+        self.assertIn("/run/factory/stage2.squashfs.part", named["systemd.extra-unit.factory-push.service"])
+        self.assertIn("Wants=factory-push.service", named["systemd.unit-dropin.multi-user.target"])
+        self.assertEqual(len(vm.credential_files(self.STAGES)), 3)
+        joined = vm.installer_script(vm.Machine("tcg", 2048), 1, 60, self.STAGES)
+        self.assertEqual(joined.count("-smbios"), 3)
+
+    def test_stage_2_follows_stage_1_in_the_ram_disk_as_a_second_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            disk, stage2 = Path(tmp) / "initrd.img", Path(tmp) / "stage2.squashfs"
+            disk.write_bytes(b"stage1")  # not a multiple of four
+            stage2.write_bytes(b"squashfs!")
+            vmrun.append_push(disk, stage2)
+            data = disk.read_bytes()
+        self.assertEqual(data[:8], b"stage1\0\0")
+        found = {one.name: one.data for one in initrd.read_members(io.BytesIO(data[8:]), contents=True)}
+        self.assertEqual(found, {"etc/factory/stage2.sources": b"push\n", "factory-pushed.squashfs": b"squashfs!"})
+
+    def test_run_has_room_for_stage_2(self) -> None:
+        size = 200 * vm.MIB
+        self.assertGreater(vm.staged_memory_mib(40 * vm.MIB, size) * vm.MIB // 5, size * 3 // 2)
 
 
 class QemuTest(unittest.TestCase):
@@ -168,6 +209,25 @@ class ReportTest(unittest.TestCase):
         self.assertIn("serial log kit.tar.boot-1.serial.log, ending: panic", silent.failed[0])
         broken = vm.installer_boot(KERNEL, ("kit.json says vmlinuz is 1 bytes",), boot(report()), "kit.tar")
         self.assertEqual(broken.failed, ("kit-json-matches-files: kit.json says vmlinuz is 1 bytes",))
+
+    def test_a_kit_in_two_stages_must_mount_the_second_and_run_its_tool(self) -> None:
+        stages = Stages("ee" * 32, "usr/bin/python3", ())
+        line = report().replace("state=running", f"state=running stage2={'ee' * 32} tool=ok")
+        good = vm.installer_boot(KERNEL, (), boot(line), "kit.tar", stages)
+        self.assertEqual((good.outcome, good.passed[-2:]), ("PASSED", ("stage-2-is-mounted", "stage-2-tool-runs")))
+        absent = report().replace("state=running", "state=running stage2=none tool=exit-127")
+        bad = vm.installer_boot(KERNEL, (), boot(absent), "kit.tar", stages)
+        self.assertEqual(
+            bad.failed,
+            (
+                f"stage-2-is-mounted: the mounted stage 2 is none, not {'ee' * 32}",
+                "stage-2-tool-runs: /usr/bin/python3 --version: exit-127",
+            ),
+        )
+        self.assertEqual(vm.installer_boot(KERNEL, (), boot(report()), "kit.tar", stages).outcome, "FAILED")
+        toolless = vm.installer_boot(KERNEL, (), boot(line), "kit.tar", Stages("ee" * 32, None, ()))
+        self.assertEqual(toolless.outcome, "WARNED")
+        self.assertIn("names no program", toolless.warned[0])
 
     def test_os_boot_judges_state_kernel_machine_id_and_keys(self) -> None:
         self.assertEqual(vm.os_boot(KERNEL, True, boot(report()), "os.tar.gz").outcome, "PASSED")

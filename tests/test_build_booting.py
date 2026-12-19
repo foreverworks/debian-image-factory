@@ -17,11 +17,12 @@ from unittest import mock
 
 from input_lock import Value
 
-from debian_image_factory import commands, definition, modules, planfile, published, records
+from debian_image_factory import commands, definition, modules, planfile, published, records, stagetable, tools
 from debian_image_factory import plan as plan_module
-from debian_image_factory.build import boot, booting, core, initrd, parents, run
+from debian_image_factory.build import boot, booting, core, initrd, parents, run, stages
 from debian_image_factory.build import oci as oci_build
 from debian_image_factory.definition import Module
+from tests.support import stagedroot
 from tests.support.definitions import EXAMPLES, example_lock_data
 from tests.support.rootfs import BASE, rootfs, status_text
 from tests.test_build_oci import ARCH, EPOCH, SNAPSHOT, SUITE, before, put_core, refuse_pull, sha, shell_is_valid
@@ -110,6 +111,19 @@ class ScriptTest(unittest.TestCase):
         )
         self.assertNotIn(f"{oci_build.LAYER_PROGRAM} unpack", on_installer)
         self.assertNotIn("--full", on_installer)
+
+    def test_an_installer_in_stages_is_packed_by_the_stages_program(self) -> None:
+        text = script(kind="installer", image="rescue", staged=True, owner="1:1")
+        self.assertTrue(shell_is_valid(text))
+        self.assertIn(
+            f'python3 -I -B {booting.STAGES_PROGRAM} --root "$root" --state {oci_build.STATE} --epoch {EPOCH}'
+            f" --image rescue --table {booting.STAGES_TABLE} --out {booting.KIT} --status-out {oci_build.STATUS}",
+            text,
+        )
+        self.assertIn(f"for output in {booting.KIT} {oci_build.STATUS}; do", text)
+        self.assertNotIn(f"{booting.INITRD_PROGRAM} kit", text)
+        with self.assertRaisesRegex(ValueError, "only an installer"):
+            script(staged=True)
 
     def test_vendor_debs_go_through_the_same_apt_transaction_as_for_an_oci_child(self) -> None:
         deb = f"{core.WORK}/run/inputs/vendor/vendor_1.0_amd64.deb"
@@ -323,6 +337,62 @@ class BuildBootingTest(unittest.TestCase):
         assert isinstance(sbom, dict)
         self.assertEqual(sbom["packages"][0]["primaryPackagePurpose"], "INSTALL")
         self.assertEqual(self.dependencies(result)[-1], ("parent: core", self.core.digest))
+
+    @unittest.skipUnless(shutil.which("zstd") and shutil.which("mksquashfs"), "zstd and mksquashfs write the stages")
+    def test_an_installer_in_stages_is_split_by_its_table_and_names_both_stages(self) -> None:
+        image = "installer-tools"
+        self.context.loaded.definition.stages[image] = stagedroot.table()  # type: ignore[index]  # a dict at run time
+
+        def staged_builder(builder_: run.Builder, work: Path, mirror: Path, log: Path) -> None:
+            self.assertIn(f"python3 -I -B {booting.STAGES_PROGRAM} ", (work / "build.sh").read_text())
+            root = work / "fake-root"
+            root.mkdir()
+            stagedroot.make_root(root)
+            table = stagetable.parse(json.loads((work / "stages.json").read_text()))
+            self.assertTrue((work / "stages" / "__main__.py").is_file())
+            stages.staged_kit(str(root), None, EPOCH, image, table, str(work / "kit.tar"), str(work / "dpkg-status"))
+
+        parent = self.build("installer")
+        with (
+            mock.patch.object(run, "run_builder", staged_builder),
+            tempfile.TemporaryDirectory(prefix=f".work-{image}-", dir=self.out) as scratch,
+        ):
+            result = run.build_booting(self.context, image, Path(scratch), {"installer": parent.artifact})
+        assert result.artifact.path is not None
+        files = initrd.read_kit(str(result.artifact.path))["files"]
+        assert isinstance(files, dict)
+        for statement in self.statements(result):
+            subjects = statement["subject"]
+            assert isinstance(subjects, list)
+            self.assertEqual(
+                [(one["name"], one["digest"]["sha256"]) for one in subjects[1:]],
+                [(name, files[name]["sha256"]) for name in ("vmlinuz", "initrd.zst", "stage2.squashfs")],
+            )
+        sbom = self.statements(result)[1]["predicate"]
+        assert isinstance(sbom, dict)
+        names = {package["name"] for package in sbom["packages"]}
+        self.assertIn("python3", names)
+        self.assertNotIn("gcc-14", names, "the SBOM lists what the kit holds, not what the split dropped")
+
+    def test_the_tools_of_the_stages_are_looked_for_only_when_an_image_needs_them(self) -> None:
+        rows = {True: [*tools.builder_tools(), *tools.stage_tools()], False: [*tools.builder_tools()]}
+        for staged in (False, True):
+            asked: list[tuple[str, ...]] = []
+
+            def docker(*args: str, staged: bool = staged, asked: list[tuple[str, ...]] = asked) -> str:
+                asked.append(args)
+                if args[0] == "image":
+                    return "sha256:" + "5" * 64
+                return "".join("\t".join(row) + "\n" for row in rows[staged]) if args[0] == "run" else "[]"
+
+            with self.subTest(staged=staged), mock.patch.object(run, "docker", docker):
+                run.open_builder("builder:1", staged=staged)
+                self.assertEqual("zstd" in asked[1], staged)
+        with (
+            mock.patch.object(run, "docker", lambda *args: "sha256:5" if args[0] == "image" else ""),
+            self.assertRaisesRegex(commands.Failed, "'zstd'"),
+        ):
+            run.open_builder("builder:1", staged=True)
 
     def test_an_installer_child_starts_from_its_parents_kit(self) -> None:
         parent = self.build("installer")

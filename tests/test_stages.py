@@ -128,8 +128,8 @@ class SplitTest(Base):
         self.assertEqual([one.name for one in found.dropped], ["gcc-14", "perl"])
         gone = (
             "usr/bin/gcc-14", "usr/lib/gcc", "usr/lib/gcc/14", "usr/lib/gcc/14/cc1", "etc/alternatives/cc",
-            "usr/bin/cc", "var/lib/dpkg/alternatives/cc", "var/lib/dpkg/info/gcc-14.list", "var/lib/dpkg/info/gcc-14.md5sums",
-            "var/lib/dpkg/status-old", "usr/bin/perl5.40.1",
+            "usr/bin/cc", "var/lib/dpkg/alternatives/cc", "var/lib/dpkg/info/gcc-14.list",
+            "var/lib/dpkg/info/gcc-14.md5sums", "var/lib/dpkg/status-old", "usr/bin/perl5.40.1",
         )  # fmt: skip
         self.assert_in(gone, found.left_out)
         self.assertIn("usr/bin/perl", found.stage2, "perl-base, which the pattern does not match, stays")

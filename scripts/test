@@ -4,8 +4,8 @@
 #   scripts/test static        ruff, ruff format, mypy, check-ignores, shellcheck (scripts, hooks, the Action's steps)
 #   scripts/test unit          the unit tests (seconds, no network, no root)
 #   scripts/test integration   the slow tests, DIF_INTEGRATION=1 (network, docker)
-#   scripts/test boot          only the tests that boot images: the boot checks' and the installer and OS example's (QEMU;
-#                              KVM when /dev/kvm opens)
+#   scripts/test boot          only the tests that boot images: the boot checks', the installer and OS example's and the
+#                              installer in two stages (QEMU; KVM when /dev/kvm opens)
 #   scripts/test incus         builds core, incus-base and an Incus child, runs every check on them (the
 #                              Incus ones in scripts/incus-vm), and requires them all to pass
 #   scripts/test matrix        the unit tier in docker on the Python floor and on the newest stable

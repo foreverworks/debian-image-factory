@@ -310,7 +310,10 @@ as not run, never as passed; `scripts/incus-vm -- <command>` runs a command on a
 throwaway Debian 13 VM (KVM when the machine has it, emulated otherwise).
 
 An installer is a kit, `<name>.tar`, holding `kit.json` (its kernel version and the files' sizes and
-checksums), `vmlinuz` and `initrd.img`: the whole root as a RAM disk, for PXE or kexec. An OS image is a
+checksums), `vmlinuz` and `initrd.img`: the whole root as a RAM disk, for PXE or kexec. When that is too large for
+the system that has to start it, a `[stages.<image>]` table splits it into a small `initrd.zst` that boots and
+answers logins and a `stage2.squashfs` it finds, checks and mounts ([DESIGN 8.1](DESIGN.md#81-artifacts) has the
+table). An OS image is a
 root filesystem tarball, `<name>.tar.gz`, with its kernel and initrd in `/boot`, for your installer to lay
 on a disk. Neither holds a machine ID or SSH host keys: both are made at the first boot. An OS image's
 own apt sources come from `apt_sources` (`baseline-except-security` points main and updates at the
