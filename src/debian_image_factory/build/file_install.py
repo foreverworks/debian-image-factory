@@ -42,16 +42,17 @@ class InstallError(Exception):
 
 
 def member_parts(name: str, strip: int) -> tuple[str, ...]:
-    """A member's path below the directory, as parts, with `strip` leading parts dropped; () when none is left.
+    """A member's path below the directory, as parts, with `strip` leading parts dropped; () when none is left,
+    which is also what the archive's root entry (`./`, `.`) gives: it names the directory itself.
 
     Raises InstallError for an absolute name, a `..` part or an empty one."""
     if name.startswith("/"):
         raise InstallError(f"{name}: absolute member name")
+    if name == "":
+        raise InstallError(f"{name!r}: empty member name")
     parts = [part for part in name.split("/") if part not in ("", ".")]
     if ".." in parts:
         raise InstallError(f"{name}: member name goes up with ..")
-    if not parts:
-        raise InstallError(f"{name!r}: empty member name")
     return tuple(parts[strip:])
 
 

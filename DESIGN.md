@@ -628,7 +628,9 @@ Among the module's lock entries an image uses there is exactly one to place (a k
   whose target is not inside `path` are refused; a symlink already in the image is never followed;
   everything is owned by root:root with the member's permission bits minus setuid, setgid and sticky, and
   every time the older of the member's and `source_date_epoch`. Missing parent directories are created
-  0755, and an existing directory keeps its mode and gets its time back.
+  0755, and an existing directory keeps its mode and gets its time back. An archive's root entry (`./` or `.`,
+  which GitHub's `actions-runner` tarball starts with) names the directory itself and is skipped, as a member
+  that strips to nothing is; a name that is empty is still refused.
 - *Probe.* `locked-inputs` runs `sha256sum <path>` for a placed file and expects the lock's sha256 and
   the path; an unpacked tarball, whose members the lock does not list, is probed with `test -d <path>`,
   which must succeed and print nothing.

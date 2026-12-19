@@ -141,6 +141,23 @@ class UnpackTest(InstallCase):
         self.assertTrue((self.root / "opt/tool/lib/libt.so").samefile(self.root / "opt/tool/lib/libt.so.1"))
         self.assertFalse((self.root / "opt/tool/tool-3.1").exists())
 
+    def test_a_tarball_that_starts_with_a_root_entry_unpacks_like_one_that_does_not(self) -> None:
+        """GitHub's actions-runner tarball has `./` as its first member and no top directory."""
+        members = [
+            member("./", tarfile.DIRTYPE, mode=0o755),
+            member("./bin/", tarfile.DIRTYPE, mode=0o755),
+            member("./bin/run.sh", data=b"#!run\n", mode=0o755),
+            member("./config.sh", data=b"#!config\n", mode=0o755),
+        ]
+        self.assertEqual(self.unpack(self.tarball(members), strip=0), 3)
+        self.assertEqual((self.root / "opt/tool/bin/run.sh").read_bytes(), b"#!run\n")
+        self.assertEqual(self.mode("opt/tool/config.sh"), 0o755)
+
+    def test_a_root_entry_in_front_of_a_stripped_top_directory_is_skipped_too(self) -> None:
+        members = [member("./", tarfile.DIRTYPE), member("./top/", tarfile.DIRTYPE), member("./top/x", data=b"x")]
+        self.assertEqual(self.unpack(self.tarball(members), strip=1), 1)
+        self.assertEqual((self.root / "opt/tool/x").read_bytes(), b"x")
+
     def test_without_strip_the_top_directory_stays(self) -> None:
         self.unpack(self.tarball(), strip=0)
         self.assertTrue((self.root / "opt/tool/tool-3.1/bin/tool").is_file())
@@ -193,7 +210,23 @@ class RefusalTest(InstallCase):
         self.refused([member("a/../../etc/passwd", data=b"x")], r"goes up with \.\.")
 
     def test_an_empty_name(self) -> None:
-        self.refused([member("./", tarfile.DIRTYPE)], "empty member name")
+        self.refused([member("", tarfile.DIRTYPE)], "empty member name")
+
+    def test_a_root_entry_is_not_an_empty_name(self) -> None:
+        self.assertEqual(file_install.member_parts("./", 0), ())
+        self.assertEqual(file_install.member_parts(".", 1), ())
+        self.assertEqual(file_install.member_parts("././", 0), ())
+        self.assertEqual(file_install.member_parts("./bin/tool", 0), ("bin", "tool"))
+        self.assertEqual(file_install.member_parts("./top/bin/tool", 1), ("bin", "tool"))
+        with self.assertRaisesRegex(file_install.InstallError, "empty member name"):
+            file_install.member_parts("", 0)
+        with self.assertRaisesRegex(file_install.InstallError, "absolute member name"):
+            file_install.member_parts("/", 0)
+
+    def test_a_root_entry_followed_by_a_name_that_goes_up_is_still_refused(self) -> None:
+        self.refused([member("./", tarfile.DIRTYPE), member("./a/../../etc/passwd", data=b"x")], r"goes up with \.\.")
+        self.refused([member("./", tarfile.DIRTYPE), member("/etc/passwd", data=b"x")], "absolute member name")
+        self.refused([member("./", tarfile.DIRTYPE), member("", data=b"x")], "empty member name")
 
     def test_a_fifo_and_a_device(self) -> None:
         self.refused([member("fifo", tarfile.FIFOTYPE)], "only files, directories and links")

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `builtin:file` with `unpack = true` accepts a tarball whose first member is the root entry `./` (GitHub's
+  `actions-runner-linux-x64` tarball is one): the entry is skipped, as a member that strips to nothing is. Absolute
+  names, `..` and empty names are still refused.
 - An image whose `apt_sources` is `baseline` or `baseline-except-security` writes `Check-Valid-Until: no` beside each
   `Snapshot:`, so `apt-get update` on it keeps working after the snapshot's `trixie-updates` Release expires, seven
   days after the baseline.
