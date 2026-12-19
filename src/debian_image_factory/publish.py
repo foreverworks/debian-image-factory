@@ -11,8 +11,10 @@ already published is rewritten. Artifacts are copied under a temporary name and 
 so a reader never sees half a file. A `dir://` target takes files only.
 
 An installer in two stages (DESIGN 8.1) whose `remote` is the target's own repository also gets its stage 2 where
-stage 1 will look for it: the asset `stage2.squashfs` of the release `stage2-<first 16 hex of its sha256>`, written
-before the kit, so a published kit never names a stage 2 that is not there.
+stage 1 will look for it: the asset `stage2.squashfs` of the release `stage2-<first 16 hex of its sha256>`. Records are
+signed first, so a failed signature leaves nothing public; then stage 2 is written, then the kit, so a published kit
+never names a stage 2 that is not there. A run that stops between the two leaves a stage 2 no kit names yet, which
+the next run finds already there.
 
 An `oci://` target takes OCI image layouts (`<name>.oci/` directories) only. Each is pushed with
 `push_layout`, which knows nothing about the factory: blobs the registry lacks, the manifest by digest,
@@ -231,28 +233,46 @@ def same_repository(one: published.ReleaseTarget, other: published.ReleaseTarget
     return (one.owner.lower(), one.repo.lower()) == (other.owner.lower(), other.repo.lower())
 
 
-def publish_stage(stage: RemoteStage, target: published.ReleaseTarget, out: TextIO) -> None:
-    """Put stage 2 where stage 1 looks for it, when that is the repository published to; else say where it is
-    expected. An asset that is there with other bytes fails, and nothing is overwritten."""
+@dataclass(slots=True)
+class StagePlan:
+    """What publishing one stage 2 will do, as far as the release said when it was looked at."""
+
+    stage: RemoteStage
+    client: github.Client
+    release: github.Release | None
+    held: dict[str, github.Asset]
+    there: bool
+
+
+def plan_stage(stage: RemoteStage, target: published.ReleaseTarget, out: TextIO) -> StagePlan | None:
+    """Look at where stage 1 looks for stage 2 and write nothing: None when that is not the repository published
+    to (where it is expected is said), else what is to be done. An asset that is there with other bytes fails."""
     where = f"github-release://{stage.target.owner}/{stage.target.repo}@{stage.target.tag}"
     if not same_repository(stage.target, target):
         print(f"{stage.kit.name}: its stage 2 is fetched from {where}, which is not this target", file=out)
-        return
+        return None
     client = github.connect(stage.target)
     release = github.release_by_tag(client)
     held = {one["name"]: one for one in github.list_assets(client, release)} if release else {}
-    if STAGE2 in held:
-        theirs = github.asset_sha256(client, held[STAGE2])
-        if theirs != stage.sha256:
-            raise commands.Failed(
-                f"{client.name}: the asset {STAGE2} holds sha256 {theirs}, the kit's is {stage.sha256}; "
-                "nothing was overwritten"
-            )
+    if STAGE2 not in held:
+        return StagePlan(stage, client, release, held, False)
+    theirs = github.asset_sha256(client, held[STAGE2])
+    if theirs != stage.sha256:
+        raise commands.Failed(
+            f"{client.name}: the asset {STAGE2} holds sha256 {theirs}, the kit's is {stage.sha256}; "
+            "nothing was overwritten"
+        )
+    return StagePlan(stage, client, release, held, True)
+
+
+def publish_stage(plan: StagePlan, out: TextIO) -> None:
+    """Put stage 2 where `plan_stage` looked. One that is there is left alone, so a run again is harmless."""
+    client, stage = plan.client, plan.stage
+    if plan.there:
         print(f"{client.name}: {STAGE2} already there", file=out)
         return
-    if release is None:
-        release = github.create_release(client, latest=False)
-    remove_partials(client, held, out)
+    release = plan.release if plan.release is not None else github.create_release(client, latest=False)
+    remove_partials(client, plan.held, out)
     with tempfile.TemporaryDirectory(prefix="debian-image-factory-publish-") as scratch:
         source = Path(scratch) / STAGE2
         with tarfile.open(stage.kit, mode="r:") as archive:
@@ -276,8 +296,9 @@ def publish_release(
     when the tag has none, and merge each artifact's records into its records asset.
 
     Assets are never overwritten: a file whose name is already an asset is skipped when the digest
-    matches, and a different one fails before anything is written. Unfinished uploads of an earlier run
-    are deleted before the new ones start. The records asset is read, merged
+    matches, and a different one fails before anything is written. Records are signed, and the stage 2 each
+    kit names looked at, before the first upload. Unfinished uploads of an earlier run are deleted before the new
+    ones start. The records asset is read, merged
     with `merged_lines` and, when that changed it, deleted and uploaded again (an asset cannot be
     changed in place), so a reader can find it missing for a moment, and two publishers at the same
     moment can lose a line; publishing again restores it."""
@@ -286,13 +307,22 @@ def publish_release(
         release = github.release_by_tag(client)
         held = {one["name"]: one for one in github.list_assets(client, release)} if release else {}
         release_conflicts(client, out_dir, artifacts, held)
-        for stage in [one for artifact in artifacts if (one := remote_stage(artifact)) is not None]:
-            publish_stage(stage, target, out)
+        # Signed before anything is written: a signature that fails leaves nothing public behind, stage 2 included.
+        prepared = [
+            prepare_records(client, held, artifact.digest, out_dir, signer, out, require_signed)
+            for artifact in artifacts
+        ]
+        plans = [
+            plan_stage(one, target, out) if (one := remote_stage(artifact)) is not None else None
+            for artifact in artifacts
+        ]
         if release is None:
             release = github.create_release(client)
             print(f"{client.name}: release created", file=out)
         remove_partials(client, held, out)
-        for artifact in artifacts:
+        for artifact, records, plan in zip(artifacts, prepared, plans, strict=True):
+            if plan is not None:
+                publish_stage(plan, out)  # where the kit's stage 1 looks, before the kit is there
             states: list[str] = []
             for path in artifact.files:
                 if path.name in held:
@@ -301,7 +331,7 @@ def publish_release(
                     held[path.name] = github.store_asset(client, release, path.name, path, secrets.token_hex(8))
                     states.append("uploaded")
             state = "already there" if set(states) == {"already there"} else "uploaded"
-            added = merge_records(client, release, held, artifact.digest, out_dir, signer, out, require_signed)
+            added = store_records(client, release, held, records)
             print(f"{client.name}: {artifact.name} {state}, {added} record lines added", file=out)
     except github.AlreadyExistsError as error:
         raise commands.Failed(f"{error}; nothing was overwritten") from None
@@ -320,18 +350,26 @@ def remove_partials(client: github.Client, held: dict[str, github.Asset], out: T
             print(f"{client.name}: {name} is an unfinished upload of an earlier run, deleted", file=out)
 
 
-def merge_records(
+@dataclass(frozen=True, slots=True)
+class Records:
+    """An artifact's records as the release's records asset is to be: what it holds and what it will hold."""
+
+    name: str
+    present: str
+    merged: str
+
+
+def prepare_records(
     client: github.Client,
-    release: github.Release,
-    held: dict[str, github.Asset],
+    held: Mapping[str, github.Asset],
     digest: str,
     out_dir: Path,
     signer: sign.Signer | None = None,
     out: TextIO | None = None,
     require_signed: bool = False,
-) -> int:
-    """Merge the records file of `out_dir` for `digest` into the release's records asset; the number of
-    lines added. `held` follows the release's assets."""
+) -> Records:
+    """The records file of `out_dir` for `digest` merged (and signed) into the release's records asset as it is
+    now. Nothing is written."""
     name = published.records_name_for(digest)
     new = (out_dir / name).read_text(encoding="utf-8")
     present = ""
@@ -341,16 +379,23 @@ def merge_records(
         except UnicodeDecodeError:
             raise commands.Failed(f"{client.name}: the records asset {name} is not UTF-8") from None
     new = signed_additions(signer, new, present, client.name, out or io.StringIO(), require_signed)
-    merged = merged_lines(present, new)
-    if merged == present:
+    return Records(name, present, merged_lines(present, new))
+
+
+def store_records(
+    client: github.Client, release: github.Release, held: dict[str, github.Asset], records: Records
+) -> int:
+    """Write the records asset `prepare_records` made, when it changed; the number of lines added. `held`
+    follows the release's assets."""
+    if records.merged == records.present:
         return 0
-    if name in held:
-        github.delete_asset(client, held.pop(name))
+    if records.name in held:
+        github.delete_asset(client, held.pop(records.name))
     with tempfile.TemporaryDirectory(prefix="debian-image-factory-publish-") as scratch:
-        source = Path(scratch) / name
-        source.write_bytes(merged.encode("utf-8"))
-        held[name] = github.store_asset(client, release, name, source, secrets.token_hex(8))
-    return len(merged.splitlines()) - len([line for line in present.splitlines() if line.strip()])
+        source = Path(scratch) / records.name
+        source.write_bytes(records.merged.encode("utf-8"))
+        held[records.name] = github.store_asset(client, release, records.name, source, secrets.token_hex(8))
+    return len(records.merged.splitlines()) - len([line for line in records.present.splitlines() if line.strip()])
 
 
 # ---- oci:// ------------------------------------------------------------------------------------

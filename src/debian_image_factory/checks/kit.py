@@ -3,9 +3,10 @@ one in two stages, `kit.json`, `vmlinuz`, `initrd.zst` and `stage2.squashfs`.
 
 `kit_problems` is pure: how the members and kit.json disagree. `read_kit` is the edge that reads the
 tarball once for that; `scan_kit` reads the initrd (a gzip newc cpio of the whole root) through
-`newc.entries` for the file checks, and searches kit.json and the kernel for the build snapshot too. The two stages
-of a kit are one root to every check, the one that runs once stage 2 is overlaid on stage 1: where both hold a
-path, stage 1's is the one that shows.
+`newc.entries` for the file checks, and searches kit.json and the kernel for the build snapshot too. For a kit in two
+stages `read_kit` also reads the digest of stage 2 that stage 1 carries and `kit_problems` holds it to the stage 2
+the kit has. The two stages of a kit are one root to every check, the one that runs once stage 2 is overlaid on
+stage 1: where both hold a path, stage 1's is the one that shows.
 """
 
 import gzip
@@ -42,6 +43,9 @@ CHUNK: Final = 1024 * 1024
 MAX_KIT_JSON: Final = 256 * 1024
 PROBE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./+-]*")
 """A probe's path: the boot check puts it in a shell line."""
+ENV_PATH: Final = "/etc/factory/stage2.env"
+"""Where stage 1 names the one stage 2 it takes (`build.stages.ENV_PATH`, as the checks' readers write paths)."""
+BAKED: Final = re.compile(r"^STAGE2_SHA256=([0-9a-f]{64})$", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +56,11 @@ class Facts:
     members: tuple[tuple[str, bool], ...]
     manifest: bytes | None
     files: Mapping[str, tuple[str, int]]
+    baked: str | None = None
+    """For a kit in two stages: the digest of stage 2 that stage 1 carries (`STAGE2_SHA256` in its
+    `etc/factory/stage2.env`), None when it carries none."""
+    unreadable: str | None = None
+    """Why stage 1 could not be read for that, when it could not."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +91,8 @@ def canonical(document: object) -> bytes:
 
 def kit_problems(facts: Facts) -> Kit:
     """How the kit is not what DESIGN 8.1 says: exactly the regular files of its schema in order, kit.json
-    canonical, a kernel, each file's sha256 and size as listed and, for a kit in two stages, what it says of them."""
+    canonical, a kernel, each file's sha256 and size as listed and, for a kit in two stages, what it says of them and
+    that stage 1 names the stage 2 the kit holds."""
     problems: list[str] = []
     names = tuple(name for name, _ in facts.members)
     staged = STAGE1 in names or STAGE2 in names
@@ -124,10 +134,26 @@ def kit_problems(facts: Facts) -> Kit:
         problems.append(f"{KIT_JSON} lists files the kit format has not: {', '.join(extra)}")
     stages = None
     if staged:
-        stages = stages_of(document.get("stages"), facts.files.get(STAGE2, ("", 0))[0])
+        second = facts.files.get(STAGE2, ("", 0))[0]
+        stages = stages_of(document.get("stages"), second)
         if stages is None:
             problems.append(f"{KIT_JSON} does not describe the kit's two stages")
+        problems += pair_problems(facts, second)
     return Kit(kernel, tuple(problems), facts.files, stages)
+
+
+def pair_problems(facts: Facts, second: str) -> list[str]:
+    """Whether stage 1 takes the stage 2 the kit holds: it carries the digest the mount script checks, and a
+    stage 2 of another build, with a kit.json that says so, is a different kit that this one is not."""
+    if not second:
+        return []  # the kit lacks the file, which is said already
+    if facts.unreadable is not None:
+        return [f"{STAGE1} cannot be read to find the digest of its stage 2: {facts.unreadable}"]
+    if facts.baked is None:
+        return [f"{STAGE1} does not name its stage 2: {ENV_PATH} is missing or has no STAGE2_SHA256"]
+    if facts.baked != second:
+        return [f"{STAGE1} takes the {STAGE2} with sha256 {facts.baked}, and the kit holds {second}"]
+    return []
 
 
 def stages_of(described: object, sha256: str) -> Stages | None:
@@ -170,7 +196,25 @@ def read_kit(path: Path) -> Kit:
                         digest.update(chunk)
                         size += len(chunk)
                     files[info.name] = (digest.hexdigest(), size)
-    return kit_problems(Facts(tuple(members), manifest, files))
+        baked, unreadable = baked_digest(archive, files) if STAGE1 in files and STAGE2 in files else (None, None)
+    return kit_problems(Facts(tuple(members), manifest, files, baked, unreadable))
+
+
+def baked_digest(archive: tarfile.TarFile, files: Mapping[str, tuple[str, int]]) -> tuple[str | None, str | None]:
+    """(the digest of stage 2 that stage 1 names, None; or None and why stage 1 could not be read), from the
+    `etc/factory/stage2.env` in the kit's `initrd.zst`. Without a `zstd` command it is the second."""
+    try:
+        with tempfile.TemporaryDirectory(prefix=".kit-") as scratch:
+            path = extracted(archive, STAGE1, Path(scratch))
+            with zstd.reading(path) as stream:
+                found: str | None = None
+                for _, member, data in newc.entries(stream.read):
+                    if member.path == ENV_PATH and member.kind == "file" and found is None:
+                        text = BAKED.search(b"".join(data).decode("utf-8", "replace"))
+                        found = text.group(1) if text else None
+        return found, None
+    except (OSError, newc.NewcError, EOFError, tarfile.TarError) as error:
+        return None, str(error) or type(error).__name__
 
 
 def scan_kit(path: Path, wanted: frozenset[str], needle: Needle, keys: bool, keep: Keep = keep_none) -> Scan:

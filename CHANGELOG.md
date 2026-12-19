@@ -26,6 +26,11 @@
   stage 1 holds, what neither stage carries, what each must hold and a budget in MiB for each; a build that misses a
   required item or a budget fails and says what is where. The kit then has schema 2 and holds `kit.json`, `vmlinuz`,
   `initrd.zst` and `stage2.squashfs`, all named by the provenance and the SBOM.
+- A two-stage kit is held to its stage 1: `test` and `verify` read the stage 2 digest out of `initrd.zst` and refuse a
+  kit that holds another one, with a kit.json that says so, without a boot. The mount script takes a lock (`flock`,
+  now required of stage 1) so two runs cannot undo each other, and never writes a file a lazily detached mount may
+  still read. `publish` signs the records first and uploads stage 2 only then. Each `drop.packages` pattern is
+  matched alone, a glob with many stars cannot stall a build, and a `remote` of `.` or `..` is refused.
 - `test` reads both stages as one root, and `installer-boot` boots stage 1, has stage 2 mounted and runs a program only
   stage 2 has. `verify` holds a two-stage kit's files to the subjects of its records. `publish` to the GitHub
   repository the table names as `remote` also puts stage 2 in the release `stage2-<first 16 hex of its sha256>`,

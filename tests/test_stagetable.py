@@ -26,7 +26,7 @@ from tests.support.stagedroot import TABLE, table
 
 PROGRAMS = {
     1: {
-        stages.SCRIPT: "bb25e1eb888021b4b0ca097cda76896c84c051c9faf7b46ffa309eb9f0540882",
+        stages.SCRIPT: "9150c0c63310ba58287a07ec13ebd701aedb931f152b426e7843aaffaf916797",
         stages.UNIT: "cd8478344403d0054df740be523accf340796b36795c5e0b61515e4c750f68b2",
     }
 }
@@ -114,9 +114,13 @@ class TableTest(unittest.TestCase):
             "github:example/images/more",
             "github:a b/c",
             'github:x/y\\"; reboot',
+            "github:example/.",
+            "github:example/..",
         ):
             with self.subTest(bad=bad):
                 self.assertIn("remote must be github:<owner>/<repository>", self.refused("github:example/images", bad))
+        for good in ("github:example/.github", "github:example/a..b", "github:example/images.git"):
+            self.assertEqual(table(TABLE.replace("github:example/images", good)).remote, good)
         self.assertEqual(stagetable.github_repository("github:example/images"), ("example", "images"))
         self.assertIsNone(stagetable.github_repository(None))
         self.assertEqual(stagetable.stage2_tag("0123456789abcdef" + "f" * 48), "stage2-0123456789abcdef")

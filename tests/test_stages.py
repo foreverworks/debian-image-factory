@@ -3,9 +3,11 @@ fail a build by name, and the kit itself, written by the very program directory 
 back by the checks' own readers and compared byte for byte with a second one. The kit's tests need zstd and
 mksquashfs, which the builder has, and are skipped where they are missing."""
 
+import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -13,15 +15,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from collections.abc import Collection
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from debian_image_factory import squashfs, zstd
+from debian_image_factory import squashfs, verify, zstd
 from debian_image_factory.build import initrd, run, split, stages
-from debian_image_factory.checks import kit
+from debian_image_factory.checks import kit, vm
 from debian_image_factory.stagetable import Stages
 from tests.support import stagedroot
 from tests.support.stagedroot import EPOCH, KERNEL, MODULES, TABLE
@@ -157,6 +160,34 @@ class SplitTest(Base):
         self.assertFalse(split.matcher(["usr/*"])("usr/share/doc"))
         self.assertTrue(split.matcher(["usr/**"])("usr/share/doc"))
         self.assertFalse(split.matcher([])("usr"))
+
+    def test_every_package_pattern_is_matched_alone(self) -> None:
+        """Joined as `(?:a)|(?:b)`, these would be a flag in the middle and a group name twice."""
+        text = TABLE.replace("""['gcc(-[0-9]+)?', "perl"]""", """['(?i)GCC.*', '(?P<n>perl)', '(?P<n>perl-base)']""")
+        self.assertNotEqual(text, TABLE)
+        found = self.split(stagedroot.table(text))
+        self.assertEqual([one.name for one in found.dropped], ["gcc-14", "perl", "perl-base"])
+        self.assertEqual([one.name for one in self.split().dropped], ["gcc-14", "perl"])
+
+    def test_a_run_of_stars_is_one_and_a_glob_with_many_stars_is_matched_in_good_time(self) -> None:
+        self.assertEqual(split.glob_regex("a/****/b"), "a/.*/b")
+        self.assertEqual(split.glob_regex("a/**?/b"), "a/.*[^/]/b")
+        began = time.monotonic()
+        hard = ["**a**a**a**a/b", "a*a*a*a*a*a*b", "**a*a**a*a**a*a**c"]
+        self.assertFalse(split.matcher(hard)("a" * 4000 + "x"))
+        self.assertTrue(split.matcher(hard)("aaaa/b"))
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_the_two_ways_of_matching_a_glob_agree(self) -> None:
+        pieces = ["a", "b", "/", "*", "**", "?", "ab", "a*", "/**/", "."]
+        paths = ["", "a", "ab", "a/b", "a/b/ab", "ab/ab", "aab/b", "/", "a//b", "b.a", "abab/a", "a\nb"]
+        generator = random.Random(7)
+        for _ in range(400):
+            glob = "".join(generator.choices(pieces, k=generator.randint(1, 6)))
+            by_regex = re.compile(split.glob_regex(glob), re.DOTALL)
+            by_places = split.glob_matcher(glob)
+            for path in paths:
+                self.assertEqual(by_places(path), by_regex.fullmatch(path) is not None, (glob, path))
 
     def test_without_a_drop_nothing_is_rewritten(self) -> None:
         text = re.sub(r"packages = \['gcc.*\n", "", TABLE)
@@ -390,6 +421,60 @@ class KitTest(unittest.TestCase):
         self.assertIn(b"gpu", scanned.contents["/usr/lib/firmware/gpu.bin"])
         self.assertEqual([hit.path for hit in scanned.needle_hits], ["/usr/lib/firmware/gpu.bin"])
         self.assertEqual(list(self.kit.parent.glob(".kit-*")), [], "the scan leaves no scratch behind")
+
+    def swapped(self) -> Path:
+        """This kit with the stage 2 of another build and a kit.json that lists it: every digest in the kit is true,
+        and only stage 1 knows that it was built for another stage 2."""
+        original = stagedroot.make_root
+
+        def other(root: Path) -> None:
+            original(root)
+            (root / "usr/local/share/noise").write_bytes(b"another build")
+
+        with mock.patch.object(stagedroot, "make_root", other):
+            self.assertEqual(self.pack("other").returncode, 0)
+        parts: dict[str, bytes] = {}
+        for path in (self.kit, self.dir / "other" / "kit.tar"):
+            with tarfile.open(path, mode="r:") as archive:
+                for member in archive:
+                    handle = archive.extractfile(member)
+                    assert handle is not None
+                    parts[f"{path.parent.name}/{member.name}"] = handle.read()
+        manifest = json.loads(parts["first/kit.json"])
+        stage2 = parts["other/stage2.squashfs"]
+        manifest["files"]["stage2.squashfs"] = {"sha256": hashlib.sha256(stage2).hexdigest(), "size": len(stage2)}
+        parts["first/kit.json"] = kit.canonical(manifest)
+        parts["first/stage2.squashfs"] = stage2
+        path = self.dir / "swapped" / "kit.tar"
+        path.parent.mkdir()
+        with tarfile.open(path, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for name in kit.STAGED_MEMBERS:
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(parts[f"first/{name}"]), 0o644, EPOCH
+                archive.addfile(info, io.BytesIO(parts[f"first/{name}"]))
+        return path
+
+    def test_a_stage_2_that_stage_1_was_not_built_for_is_refused_by_test_and_by_verify(self) -> None:
+        self.assertEqual(kit.read_kit(self.kit).problems, ())
+        path = self.swapped()
+        read = kit.read_kit(path)
+        first, second = kit.read_kit(self.kit).files["stage2.squashfs"][0], read.files["stage2.squashfs"][0]
+        self.assertNotEqual(first, second)
+        problem = f"initrd.zst takes the stage2.squashfs with sha256 {first}, and the kit holds {second}"
+        self.assertEqual(read.problems, (problem,), "kit.json and the files agree: stage 1 is what tells")
+        assert read.stages is not None
+        shown = vm.Report(KERNEL, "", "", "running", stage2=read.stages.sha256, tool="ok")
+        booted = vm.installer_boot(read.kernel, read.problems, vm.Boot(shown, None, ""), "kit.tar", read.stages)
+        self.assertEqual((booted.outcome, booted.failed), ("FAILED", (f"kit-json-matches-files: {problem}",)))
+        self.assertEqual(verify.stage_problems(path, "", [], "kit.tar"), [f"kit.tar: {problem}"])
+
+    def test_a_stage_1_without_a_stage_2_digest_or_that_cannot_be_read_is_refused(self) -> None:
+        with mock.patch.object(kit, "ENV_PATH", "/etc/factory/nowhere.env"):
+            self.assertIn("does not name its stage 2", kit.read_kit(self.kit).problems[0])
+        with mock.patch.object(zstd, "COMMAND", ("zstd-that-is-not-there",)):
+            missing = kit.read_kit(self.kit).problems
+        self.assertEqual(len(missing), 1)
+        self.assertIn("initrd.zst cannot be read to find the digest of its stage 2: the zstd command", missing[0])
 
     def test_the_subjects_are_the_kit_the_kernel_and_both_stages(self) -> None:
         kernel, also = run.kit_subjects(self.kit)

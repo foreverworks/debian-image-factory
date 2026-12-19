@@ -6,6 +6,7 @@ import base64
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -254,6 +255,7 @@ class FileTest(VerifyBase):
         self.assertIn(f"{built.layout}: verified", said)
         self.assertIn(f"core identity {IDENTITY}", said)
 
+    @unittest.skipUnless(shutil.which("zstd"), "zstd reads the stage 1 that names the stage 2")
     def test_a_kit_in_two_stages_verifies_when_its_records_name_both(self) -> None:
         built = make_staged_kit(self.root / "out")
         self.assertIn(f"{built.layout}: verified", self.run_verify(str(built.layout)))

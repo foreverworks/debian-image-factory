@@ -3,6 +3,7 @@ fake GitHub API in a thread. No test here reaches a real one."""
 
 import hashlib
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from input_lock.records import PROVENANCE_PREDICATE, envelope, jsonl, provenance, statement, subject
 
-from debian_image_factory import commands, github, incus, publish, published, targets
+from debian_image_factory import commands, github, incus, publish, published, sign, targets
 from tests.support import fake_github
 from tests.support.fake_github import OWNER, REPO, Fake, Stored
 from tests.support.oci_fixtures import (
@@ -100,6 +101,20 @@ class StagedKitTest(ReleaseCase):
         uploads = self.uploads()
         self.assertIn(f"{where}: stage2.squashfs already there", self.publish())
         self.assertEqual(self.uploads(), uploads)
+
+    def test_a_signature_that_fails_leaves_nothing_public_not_even_stage_2(self) -> None:
+        make_staged_kit(self.out)
+        broken = sign.Signer(
+            sign.Mode("key", "key.pem"),
+            "cosign",
+            {},
+            lambda command, env: subprocess.CompletedProcess(command, 1, "", "no"),
+        )
+        with self.assertRaisesRegex(commands.Failed, "cosign"):
+            publish.publish_release(self.out, publish.artifacts_in(self.out), TARGET, io.StringIO(), broken)
+        self.assertEqual(list(self.fake.releases), [], "no release, so no stage 2 and no kit")
+        self.assertEqual(self.publish().count("uploaded"), 2, "and a run that can sign publishes everything")
+        self.assertEqual(self.fake.assets(self.TAG), {"stage2.squashfs": b"squashfs"})
 
     def test_its_release_never_becomes_the_latest(self) -> None:
         make_staged_kit(self.out)

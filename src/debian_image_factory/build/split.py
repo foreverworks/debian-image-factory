@@ -51,9 +51,9 @@ RUNTIME: Final = ("dev", "proc", "run", "sys", "tmp")
 
 SCRIPT_MODULES: Final = ("loop", "overlay", "squashfs")
 SCRIPT_PATHS: Final = (
-    "usr/bin/cat", "usr/bin/cp", "usr/bin/cut", "usr/bin/lsblk", "usr/bin/mkdir", "usr/bin/mount", "usr/bin/mv",
-    "usr/bin/rm", "usr/bin/sh", "usr/bin/sha256sum", "usr/bin/sleep", "usr/bin/systemctl", "usr/bin/udevadm",
-    "usr/bin/umount", "usr/sbin/modprobe",
+    "usr/bin/cat", "usr/bin/cp", "usr/bin/cut", "usr/bin/flock", "usr/bin/lsblk", "usr/bin/mkdir", "usr/bin/mount",
+    "usr/bin/mv", "usr/bin/rm", "usr/bin/sh", "usr/bin/sha256sum", "usr/bin/sleep", "usr/bin/systemctl",
+    "usr/bin/udevadm", "usr/bin/umount", "usr/sbin/modprobe",
 )  # fmt: skip
 REMOTE_PATHS: Final = ("etc/ssl/certs/ca-certificates.crt", "usr/bin/curl")
 """What the mount script runs: stage 1 must hold it, whatever `required` says (and the second set when a remote
@@ -130,18 +130,62 @@ def link_target(path: str, target: str) -> str:
 
 
 def glob_regex(pattern: str) -> str:
-    """`**` any characters, `*` any but `/`, `?` one but `/`."""
-    parts = re.split(r"(\*\*|\*|\?)", pattern)
-    wild = {"**": ".*", "*": "[^/]*", "?": "[^/]"}
-    return "".join(wild.get(part, re.escape(part)) for part in parts)
+    """`**` any characters, `*` any but `/`, `?` one but `/`. A run of two or more stars is one `**`: it matches
+    what `**` followed by `*` would, and the regular expression cannot then backtrack through the run."""
+    parts = re.split(r"(\*{2,}|\*|\?)", pattern)
+    wild = {"*": "[^/]*", "?": "[^/]"}
+    return "".join(".*" if part.startswith("**") else wild.get(part) or re.escape(part) for part in parts)
+
+
+STAR_RUNS: Final = 2
+"""A glob with more runs of stars than this is matched without a regular expression: the regular expression tries
+every way to split a path between its stars, which is a power of the path's length (and no glob a person writes
+needs more than a few)."""
+TOKEN: Final = re.compile(r"\*{2,}|\*|\?|[^*?]", re.DOTALL)
+
+
+def glob_matcher(pattern: str) -> Callable[[str], bool]:
+    """Whether a whole path matches one glob, in time that grows with the length of the path times that of the
+    glob: it follows every place the glob can be in at once, as a regular expression engine without backtracking."""
+    tokens = TOKEN.findall(pattern)
+    last = len(tokens)
+
+    def skipped(places: set[int]) -> set[int]:
+        """The places a glob is in once the stars that may match nothing are passed."""
+        out = set(places)
+        for place in sorted(places):
+            while place < last and tokens[place][0] == "*":
+                place += 1
+                out.add(place)
+        return out
+
+    def matches(path: str) -> bool:
+        places = skipped({0})
+        for char in path:
+            ahead: set[int] = set()
+            for place in places:
+                if place == last:
+                    continue
+                token = tokens[place]
+                if token[0] == "*":
+                    if len(token) > 1 or char != "/":
+                        ahead.add(place)  # it takes the character and stays
+                elif token == char or (token == "?" and char != "/"):
+                    ahead.add(place + 1)
+            places = skipped(ahead)
+            if not places:
+                return False
+        return last in places
+
+    return matches
 
 
 def matcher(globs: Collection[str]) -> Callable[[str], bool]:
     """Whether a whole path matches any of the globs."""
-    if not globs:
-        return lambda path: False
-    found = re.compile("|".join(f"(?:{glob_regex(one)})" for one in globs), re.DOTALL)
-    return lambda path: found.fullmatch(path) is not None
+    simple = [one for one in globs if len(re.findall(r"\*+", one)) <= STAR_RUNS]
+    hard = [glob_matcher(one) for one in globs if one not in simple]
+    found = re.compile("|".join(f"(?:{glob_regex(one)})" for one in simple) or "(?!)", re.DOTALL)
+    return lambda path: found.fullmatch(path) is not None or any(one(path) for one in hard)
 
 
 def wants(path: str) -> bool:
@@ -265,8 +309,9 @@ def without_triggers(triggers: bytes, gone: Collection[str]) -> bytes:
 def trim_of(nodes: Sequence[Node], blobs: Mapping[str, bytes], patterns: Sequence[str]) -> Trim:
     """What dropping the packages `patterns` match removes and rewrites (the module's docstring has the rules)."""
     installed = packages_of(blobs[STATUS].decode("utf-8"))
-    match = re.compile("|".join(f"(?:{one})" for one in patterns) or "(?!)")
-    gone = {name for name in installed if match.fullmatch(name)}
+    # Each pattern alone: joined, an inline flag or a group name of one would reach the others.
+    compiled = [re.compile(one) for one in patterns]
+    gone = {name for name in installed if any(one.fullmatch(name) for one in compiled)}
     if not gone:
         return Trim((), frozenset(), {})
     owners = owners_of(blobs)

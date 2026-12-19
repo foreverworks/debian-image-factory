@@ -44,7 +44,7 @@ DEBS: Final = (
     Deb("libc6", ("/lib/x86_64-linux-gnu/libc.so.6", "/usr/lib/x86_64-linux-gnu/gconv/UTF-16.so")),
     Deb("dash", ("/bin/dash",), links={"/bin/sh": "dash"}),
     Deb("mount", ("/bin/mount", "/bin/umount")),
-    Deb("util-linux", ("/usr/bin/lsblk",), depends="mount, libsmart1 | libsmart-virtual"),
+    Deb("util-linux", ("/usr/bin/flock", "/usr/bin/lsblk"), depends="mount, libsmart1 | libsmart-virtual"),
     Deb("libother1", ("/usr/lib/libother.so.1",), provides="libsmart-virtual (= 1)"),
     Deb("kmod", ("/usr/bin/kmod",), links={"/sbin/modprobe": "../bin/kmod"}),
     Deb("udev", ("/usr/bin/udevadm",)),

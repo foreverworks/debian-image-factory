@@ -5,6 +5,8 @@ shaped like the factory's own)."""
 import gzip
 import hashlib
 import io
+import shutil
+import subprocess
 import tarfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ from input_lock.records import (
 
 from debian_image_factory import __version__, oci, ocilayout, published, records
 from debian_image_factory.build import initrd
+from tests.support import newc
 from tests.support.definitions import example_lock
 
 IDENTITY: Final = "c3" * 32
@@ -169,13 +172,24 @@ def records_text(
     )
 
 
+def stage_1_of(stage2: bytes) -> bytes:
+    """A stage 1 that names `stage2` the way a build writes it, as zstd data of a newc archive: what the checks read
+    back. Without a `zstd` command, bytes that are not one."""
+    env = f'STAGE2_SHA256={hashlib.sha256(stage2).hexdigest()}\nSTAGE2_TOP="usr"\n'.encode()
+    items = [newc.directory("."), newc.directory("etc"), newc.directory("etc/factory")]
+    archive = newc.archive([*items, newc.file("etc/factory/stage2.env", env)])
+    if shutil.which("zstd") is None:
+        return b"stage 1"
+    return subprocess.run(["zstd", "-q", "-c"], input=archive, capture_output=True, check=True).stdout
+
+
 def make_staged_kit(
     out: Path, *, remote: str | None = "github:example/images", stage2: bytes = b"squashfs", drop_subject: bool = False
 ) -> Built:
     """An installer kit in two stages in `out/` with its records, its files made up but for kit.json, which
     describes them. With `drop_subject` the records leave stage 2 out."""
     out.mkdir(parents=True, exist_ok=True)
-    contents = {"vmlinuz": b"kernel", "initrd.zst": b"stage 1", "stage2.squashfs": stage2}
+    contents = {"vmlinuz": b"kernel", "initrd.zst": stage_1_of(stage2), "stage2.squashfs": stage2}
     files = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)} for name, data in contents.items()}
     second = {"probe": None, "top": ["usr"]}
     described: dict[str, object] = {"dropped": [], "remote": remote, "stage1": {}, "stage2": second}

@@ -1071,7 +1071,12 @@ zfsutils-linux = ["usr/sbin/zpool"]        # required when the image has the pac
   firmware (globs under `usr/lib/firmware`, a link with its target), the paths, every top-level entry, the
   directories mounted over at boot (`/dev`, `/proc`, `/run`, `/sys`, `/tmp`), device nodes and the module
   indexes. Stage 2 holds the rest. A hard link group is whole in one stage, and no file is in both. Globs are
-  on the root's paths: `**` any characters, `*` any but `/`, `?` one but `/`.
+  on the root's paths: `**` any characters, `*` any but `/`, `?` one but `/`, and a run of stars is one `**`. A
+  glob with more than two runs of stars is matched without a regular expression (every place it can be in, in
+  time that grows with the path's length), so no glob can stall a build. Each package pattern of `drop` is a
+  regular expression of its own, matched against the whole name: one that is not valid, or that holds an
+  inline flag or a group name another uses, is no problem to the others. `remote` names a repository, so `.`
+  and `..` are not accepted as one.
 - **What is dropped** leaves by dpkg's own file lists: a file goes when only dropped packages list it, with
   their alternatives, info files and trigger interests, and dpkg's status is rewritten to say what is left.
   kit.json lists the dropped packages, which is how `package-set` still holds the image to its plan, and the
@@ -1088,7 +1093,10 @@ zfsutils-linux = ["usr/sbin/zpool"]        # required when the image has the pac
   sbin directory).
 - **Stage 1 names its stage 2.** Stage 2 is written first and its sha256 goes into stage 1
   (`/etc/factory/stage2.env`), so the digest of stage 1 covers stage 2, and a stage 1 mounts only the stage 2 it
-  was built with, wherever the file comes from.
+  was built with, wherever the file comes from. `test` and `verify` read that digest back out of
+  `initrd.zst` and refuse a kit whose stage 1 names another stage 2 than the one the kit holds, or none: a
+  stage 2 swapped in together with a kit.json that lists it is caught without a boot (it needs the `zstd` command
+  on the machine that checks, and a machine without it says so instead of passing).
 - **The mount script**, `/usr/lib/factory/stage2.sh`, run at boot by `factory-stage2.service`, tries its sources in
   order, and puts the file in RAM and checks its sha256 before it mounts anything: `esp`, the file
   `factory/stage2-<first 16 hex of the digest>.squashfs` on an EFI system partition; `remote`, through a driver,
@@ -1096,11 +1104,18 @@ zfsutils-linux = ["usr/sbin/zpool"]        # required when the image has the pac
   `stage2-<first 16 hex>`; `push`, which waits for a file at `/run/factory/stage2.squashfs` (written as
   `.part` and renamed) and says in `/run/factory/stage2.waiting` that it waits, or that it refused one. A line in
   `/etc/factory/stage2.sources`, which whoever boots the kit can add to the RAM disk, restricts or reorders them.
-  Then each top-level directory of stage 2 gets an overlay (stage 1 first, stage 2 below, writes in RAM), systemd
+  One run works at a time: `/run/factory/stage2.lock` is taken with `flock` (util-linux, required of stage 1)
+  before anything is mounted or unmounted, so the unit that waits for a pushed file and a run by hand cannot
+  mount twice or undo each other. A run that cannot get it within `FACTORY_LOCK_WAIT` seconds (20) says who
+  holds it and changes nothing. A file is never written over: esp and remote download to a name of this run,
+  a file that matches is renamed to `stage2-<pid>.squashfs` and mounted, and the files of earlier runs are
+  unlinked, so a loop mount that was detached lazily keeps reading what it opened. Then each top-level directory of stage 2 gets an overlay (stage 1 first, stage 2 below, writes in RAM), systemd
   and udev read what is new, and `/run/factory/stage2.done` holds the digest.
 - **Publishing.** The kit is one artifact as always, and its records' subjects are the kit, `vmlinuz`, `initrd.zst`
   and `stage2.squashfs`; `verify` holds the files inside the kit to them. `publish` to the repository `remote`
-  names also writes stage 2 to its release, before the kit. `prune` does not delete those releases: an
+  names also writes stage 2 to its release: after the records are merged and signed (a failed signature leaves
+  nothing public) and before the kit's own files, so a published kit never names a stage 2 that is not there; a
+  run that stops between the two leaves a stage 2 no kit names yet, which the next run finds already there. `prune` does not delete those releases: an
   installer that was booted from media may still ask for one.
 - **An image in stages is no parent**: what a child would add belongs to one of the stages, and the definition
   check refuses it.

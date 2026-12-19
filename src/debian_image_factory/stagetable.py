@@ -26,7 +26,8 @@ REVISION: Final = 1
 """Raised by a change that alters what a split writes (the mount script included) for the same root and table. It
 is in the recipe of images with a `[stages]` table only, so raising it rebuilds those and nothing else."""
 
-REMOTE: Final = re.compile(r"github:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+")
+REMOTE: Final = re.compile(r"github:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/(?!\.{1,2}\Z)[A-Za-z0-9._-]+")
+"""`.` and `..` are no repository: a URL with either leaves the repository's own path."""
 
 STAGE1_LISTS: Final = ("packages", "cut", "modules", "firmware", "paths")
 TOP_KEYS: Final = frozenset(("remote", "drop", "stage1", "stage2"))
