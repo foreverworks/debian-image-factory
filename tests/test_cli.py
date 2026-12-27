@@ -12,6 +12,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.parse
+from collections.abc import Iterator, Mapping
 from email.message import Message
 from pathlib import Path
 from unittest import mock
@@ -95,11 +96,18 @@ INSTALLS_LIB_A = ["app-a", "app-c"]
 """app-a installs tool-a, which needs lib-a; app-c is its child. Core and app-b do not have it."""
 
 
+def updates(snapshot_id: str, name: str) -> str:
+    """The path of a file of the debian archive's trixie-updates suite at an ID."""
+    return f"/archive/debian/{snapshot_id}/dists/trixie-updates/{name}"
+
+
 class ListingServer(http.server.ThreadingHTTPServer):
     """The fixture's HTTP server. While `cached_until` is set, a plain listing stops at that ID, as the service's
     cached copy (ten minutes old) does; a narrow read always sees every listed ID."""
 
     cached_until: str | None = None
+    answers: Mapping[str, bytes | None] = {}
+    """Path -> what it answers instead of the fixture's file: these bytes, or 404 for None."""
 
 
 class Mirror(http.server.SimpleHTTPRequestHandler):
@@ -112,6 +120,16 @@ class Mirror(http.server.SimpleHTTPRequestHandler):
         them (inclusive), and while the server's `listing_cached_until` is set, a plain listing stops there, as a
         cached copy ten minutes old would."""
         parts = urllib.parse.urlsplit(self.path)
+        if isinstance(self.server, ListingServer) and parts.path in self.server.answers:
+            answer = self.server.answers[parts.path]
+            if answer is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+            return
         query = urllib.parse.parse_qs(parts.query)
         cached = self.server.cached_until if isinstance(self.server, ListingServer) else None
         if parts.path.rstrip("/") == "/mr/timestamp" and ("after" in query or cached is not None):
@@ -1016,6 +1034,77 @@ class LockTest(CliCase):
         finally:
             self.server.cached_until = None
         self.assertEqual(self.lock_data(root)["debian_snapshots"], BOTH_SECOND)
+
+    @contextlib.contextmanager
+    def answering(self, answers: Mapping[str, bytes | None]) -> Iterator[None]:
+        self.server.answers = answers
+        try:
+            yield
+        finally:
+            self.server.answers = {}
+
+    def test_latest_steps_back_from_an_id_with_an_unsigned_suite(self) -> None:
+        # debian 20261227T023029Z, 80 minutes old, served trixie's InRelease but for trixie-updates a Release
+        # alone: no InRelease and no Release.gpg, so apt-get update on it failed as "not signed".
+        root = self.workspace()
+        with self.answering({updates(LATER_ID, "InRelease"): None}):
+            run = self.run_cli(root, "lock", "snapshot", "--latest")
+            self.assertEqual((run.code, run.err), (0, ""))
+            stepped_back = {"debian": SECOND_ID, "debian-security": LATER_ID}
+            self.assertEqual(self.lock_data(root)["debian_snapshots"], stepped_back)
+            plan = self.plan(root, "--snapshot", "latest")
+            self.assertEqual((plan.code, plan.err), (0, ""))
+            self.assertEqual(jsonable(json.loads(plan.out))["snapshots"], stepped_back)
+
+    def test_latest_takes_a_suite_signed_by_release_and_release_gpg(self) -> None:
+        root = self.workspace()
+        answers = {updates(LATER_ID, "InRelease"): None, updates(LATER_ID, "Release.gpg"): b"signature"}
+        with self.answering(answers):
+            run = self.run_cli(root, "lock", "snapshot", "--latest")
+        self.assertEqual((run.code, run.err), (0, ""))
+        self.assertEqual(self.lock_data(root)["debian_snapshots"], BOTH_LATER)
+
+    def test_latest_refuses_when_no_candidate_is_signed(self) -> None:
+        root = self.workspace()
+        before = (root / "lock.json").read_text()
+        unsigned = {updates(one, "InRelease"): None for one in (FIRST_ID, SECOND_ID, LATER_ID)}
+        message = (
+            "archive debian has no signed snapshot among the 3 newest it could use: "
+            f"{FIRST_ID}, the oldest tried, serves no signed release of trixie-updates"
+        )
+        with self.answering(unsigned):
+            for run in (
+                self.run_cli(root, "lock", "snapshot", "--latest"),
+                self.plan(root, "--snapshot", "latest"),
+            ):
+                self.assertEqual((run.code, run.out), (1, ""))
+                self.assertIn(message, run.err)
+        self.assertEqual((root / "lock.json").read_text(), before)
+
+    def test_lock_snapshot_latest_takes_the_suite_from_the_definition_it_is_given(self) -> None:
+        root = self.workspace()
+        definition = (root / "factory.toml").rename(root / "images.toml")
+        with self.answering({updates(LATER_ID, "InRelease"): None}):
+            run = self.run_cli(root, "lock", "snapshot", "--latest", "--definition", str(definition))
+        self.assertEqual((run.code, run.err), (0, ""))
+        self.assertEqual(self.lock_data(root)["debian_snapshots"], {"debian": SECOND_ID, "debian-security": LATER_ID})
+
+    def test_lock_snapshot_latest_without_a_definition_takes_the_baseline_s_suite(self) -> None:
+        root = self.workspace(factory=FACTORY_WITH_BASELINE)
+        (root / "factory.toml").unlink()
+        with self.answering({updates(LATER_ID, "InRelease"): None}):
+            run = self.run_cli(root, "lock", "snapshot", "--latest")
+        self.assertEqual((run.code, run.err), (0, ""))
+        self.assertEqual(self.lock_data(root)["debian_snapshots"], {"debian": SECOND_ID, "debian-security": LATER_ID})
+
+    def test_lock_snapshot_latest_refuses_when_nothing_names_the_suite(self) -> None:
+        root = self.workspace()
+        (root / "factory.toml").unlink()
+        before = (root / "lock.json").read_text()
+        run = self.run_cli(root, "lock", "snapshot", "--latest")
+        self.assertEqual(run.code, 1)
+        self.assertIn("pass --definition", run.err)
+        self.assertEqual((root / "lock.json").read_text(), before)
 
     def test_lock_snapshot_keeps_the_rest_of_the_lock(self) -> None:
         root = self.workspace(inputs={"example-tool": VENDOR_ENTRY})

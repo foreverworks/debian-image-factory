@@ -1,7 +1,9 @@
 import json
 import unittest
+import urllib.error
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import ClassVar
 
@@ -13,6 +15,31 @@ ARCHIVES = ("debian", "debian-security")
 
 def answer(archive: str, ids: list[object]) -> dict[str, object]:
     return {"_comment": "foo", "result": {archive: ids}}
+
+
+class UnsignedSuiteTests(unittest.TestCase):
+    AT = "https://s.example/archive/debian/20260101T000000Z/dists"
+
+    def unsigned(self, present: set[str], status: int = 404) -> str | None:
+        def read(url: str) -> bytes:
+            if url.removeprefix(f"{self.AT}/") in present:
+                return b""
+            raise urllib.error.HTTPError(url, status, "no", Message(), None)
+
+        return listings.unsigned_suite(
+            "debian", "20260101T000000Z", ["trixie", "trixie-updates"], base="https://s.example/", read=read
+        )
+
+    def test_in_release_or_release_with_release_gpg_signs_a_suite(self) -> None:
+        signed = {"trixie/InRelease", "trixie-updates/Release", "trixie-updates/Release.gpg"}
+        self.assertIsNone(self.unsigned(signed))
+        for one in ("trixie-updates/Release", "trixie-updates/Release.gpg"):
+            self.assertEqual(self.unsigned(signed - {one}), "trixie-updates")
+        self.assertEqual(self.unsigned(set()), "trixie")
+
+    def test_a_failure_other_than_404_does_not_read_as_unsigned(self) -> None:
+        with self.assertRaisesRegex(OSError, "trixie/InRelease: HTTP Error 503"):
+            self.unsigned(set(), status=503)
 
 
 class ParseListingTests(unittest.TestCase):
@@ -298,6 +325,31 @@ class ProblemsAndResolveTests(unittest.TestCase):
         self.assertEqual(snapshots.SETTLE, timedelta(minutes=30))
         with self.assertRaisesRegex(ValueError, "archive a, b lists no snapshot older than 20251231T233000Z"):
             snapshots.resolve("latest", self.both, None, datetime(2026, 1, 1, tzinfo=UTC))
+
+    def test_latest_asks_only_about_old_enough_ids_and_stops_at_the_bound(self) -> None:
+        ids = [f"202601{day:02}T000000Z" for day in range(1, 13)]
+        asked: list[str] = []
+
+        def unsigned(archive: str, snapshot_id: str) -> str | None:
+            asked.append(snapshot_id)
+            return "trixie-updates"
+
+        just_after = datetime(2026, 1, 12, 0, 10, tzinfo=UTC)  # the twelfth is ten minutes old
+        self.assertEqual(snapshots.CANDIDATES, 8)
+        with self.assertRaisesRegex(
+            ValueError,
+            "archive a has no signed snapshot among the 8 newest it could use: 20260104T000000Z, the oldest tried, "
+            "serves no signed release of trixie-updates",
+        ):
+            snapshots.resolve("latest", {"a": ids}, None, just_after, unsigned)
+        self.assertEqual(asked, ids[3:11][::-1])
+        eighth = ids[3]
+        self.assertEqual(
+            snapshots.resolve(
+                "latest", {"a": ids}, None, just_after, lambda _, one: None if one == eighth else "trixie"
+            ),
+            {"a": eighth},
+        )
 
     def test_resolve_refuses_what_cannot_be_used(self) -> None:
         with self.assertRaisesRegex(ValueError, "lock's snapshot ID 20260103T000000Z cannot be used.*not completed"):

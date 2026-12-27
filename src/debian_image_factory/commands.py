@@ -21,6 +21,7 @@ from input_lock import cli as input_lock_cli
 
 from . import (
     archive,
+    debian,
     definition,
     identity,
     listings,
@@ -140,12 +141,29 @@ def read_listings(sources: Sources, named: Mapping[str, str] | None = None) -> d
         raise Failed(f"cannot read the snapshot listings from {sources.service}: {error}") from None
 
 
-def resolve_snapshots(choice: snapshots.Pin, lock_pin: snapshots.Pin | None, sources: Sources) -> dict[str, str]:
-    """The exact ID of each archive that `choice` (`plan --snapshot`) names. Raises Failed naming the problems."""
+def signed_probe(suite: str, sources: Sources) -> snapshots.Unsigned:
+    """What `latest` asks of a candidate ID: the first of `suite`'s suites in the archive that is not signed there."""
+
+    def unsigned(archive_name: str, snapshot_id: str) -> str | None:
+        dists = [one.dist for one in debian.suites(suite) if one.archive == archive_name]
+        try:
+            return listings.unsigned_suite(archive_name, snapshot_id, dists, base=sources.service, read=sources.read)
+        except OSError as error:
+            raise Failed(f"cannot tell whether {archive_name} {snapshot_id} is signed: {error}") from None
+
+    return unsigned
+
+
+def resolve_snapshots(
+    choice: snapshots.Pin, lock_pin: snapshots.Pin | None, suite: str, sources: Sources
+) -> dict[str, str]:
+    """The exact ID of each archive that `choice` (`plan --snapshot`) names; `latest` takes only IDs at which
+    `suite`'s suites are signed. Raises Failed naming the problems."""
     pin = lock_pin if choice == "lock" else choice
     found = read_listings(sources, snapshots.named(pin) if pin is not None else None)
+    now = datetime.datetime.now(datetime.UTC)
     try:
-        return snapshots.resolve(choice, found, lock_pin, datetime.datetime.now(datetime.UTC))
+        return snapshots.resolve(choice, found, lock_pin, now, signed_probe(suite, sources))
     except ValueError as error:
         raise Failed(str(error)) from None
 
@@ -223,10 +241,32 @@ def write_lock(lock_path: Path, data: object) -> None:
     lock_path.write_text(input_lock.dump(data))
 
 
-def lock_snapshot(lock_path: Path, choice: snapshots.Pin, sources: Sources, out: TextIO) -> int:
-    """Pin the build snapshots: `latest` is the newest listed ID of each archive, a bare ID is resolved to what
-    each archive serves at it, and `archive=ID` moves only the archives named. The result is always
-    `debian_snapshots`, with `debian_snapshot` removed: the one command that migrates a lock."""
+def latest_suite(lock_path: Path, lock: Lock, definition_path: Path | None) -> str:
+    """The suite whose signatures `lock snapshot --latest` checks: the `debian.suite` of `--definition`, else of
+    the factory.toml beside the lock, else the one the lock's baseline entry names. Raises Failed when none says."""
+    path = definition_path
+    if path is None and (beside := lock_path.parent / "factory.toml").is_file():
+        path = beside
+    if path is not None:
+        try:
+            return definition.parse(read_text(path)).debian.suite
+        except DefinitionError as error:
+            raise Failed("\n".join(f"{path}: {line}" for line in str(error).splitlines())) from None
+    suite = lockrules.baseline_suite(lock)
+    if suite is None:
+        raise Failed(
+            "lock snapshot --latest checks that each suite is signed at the ID it picks, and nothing names the "
+            f"suite: pass --definition (no factory.toml beside {lock_path}, no {lockrules.BASELINE_ENTRY} entry)"
+        )
+    return suite
+
+
+def lock_snapshot(
+    lock_path: Path, choice: snapshots.Pin, definition_path: Path | None, sources: Sources, out: TextIO
+) -> int:
+    """Pin the build snapshots: `latest` is the newest listed ID of each archive at which its suites are signed,
+    a bare ID is resolved to what each archive serves at it, and `archive=ID` moves only the archives named. The
+    result is always `debian_snapshots`, with `debian_snapshot` removed: the one command that migrates a lock."""
     try:
         data = input_lock.parse(read_text(lock_path))
     except input_lock.LockError as error:
@@ -235,10 +275,11 @@ def lock_snapshot(lock_path: Path, choice: snapshots.Pin, sources: Sources, out:
     named = snapshots.named(choice)
     partial = bool(named) and set(named) != set(ARCHIVES)
     kept_ids = lock_pin if partial and isinstance(lock_pin, Mapping) else {}
+    probe = signed_probe(latest_suite(lock_path, data, definition_path), sources) if choice == "latest" else None
     found = read_listings(sources, {**kept_ids, **named})
     try:
         if not partial:
-            chosen = snapshots.resolve(choice, found, lock_pin, datetime.datetime.now(datetime.UTC))
+            chosen = snapshots.resolve(choice, found, lock_pin, datetime.datetime.now(datetime.UTC), probe)
         else:
             # some archives named: the others keep what the lock pins, a bare ID resolved to what each serves
             if lock_pin is None:
@@ -521,7 +562,9 @@ def plan_command(
     unsupported = unsupported_modules(lock, loaded, params)
     if unsupported:
         raise Failed("\n".join(unsupported))
-    snapshot_ids = resolve_snapshots(snapshot_choice, lockrules.snapshot_pin(lock), sources)
+    snapshot_ids = resolve_snapshots(
+        snapshot_choice, lockrules.snapshot_pin(lock), loaded.definition.debian.suite, sources
+    )
     previous: object = None
     if previous_path is not None:
         try:

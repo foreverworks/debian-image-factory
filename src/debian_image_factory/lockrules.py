@@ -51,6 +51,17 @@ def baseline_url(suite: str) -> str:
     return f"{SNAPSHOT_SERVICE}/archive/debian/{{version}}/dists/{suite}/InRelease"
 
 
+def baseline_suite(lock: Lock) -> str | None:
+    """The suite the baseline entry's url names, which `problems` holds to the definition's; None without one."""
+    entry = lock["inputs"].get(BASELINE_ENTRY)
+    url = None if entry is None else entry.get("url")
+    before, after = baseline_url("\0").split("\0")
+    if not (isinstance(url, str) and url.startswith(before) and url.endswith(after)):
+        return None
+    suite = url[len(before) : -len(after)]
+    return suite if suite and "/" not in suite else None
+
+
 def needs_baseline(definition: Definition) -> bool:
     return any(image.apt_sources != "live" for image in definition.images.values())
 

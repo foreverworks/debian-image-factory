@@ -870,7 +870,8 @@ archive, and each ID is one the archive **itself lists**. That is enough to buil
 always serves itself, and the service writes a snapshot's listing row and its whole import in one
 database transaction (the `import_from_filesystem` function of the `snapshot` script in
 https://salsa.debian.org/snapshot-team/snapshot, read on 2026-11-23), so a listed snapshot is complete. A file that has not reached a mirror
-yet is a 404 or a checksum mismatch, so the build stops instead of building something else. Nothing
+yet is a 404 or a checksum mismatch, so the build stops instead of building something else (and `latest`,
+below, passes over an ID whose signed Release files are not served yet). Nothing
 has to be listed after it, so a security fix can be built with as soon as its own archive lists it,
 and the two archives never wait for each other.
 
@@ -904,9 +905,8 @@ service. An ID that is still not listed is refused: `<ID> is not listed by archi
 is <ID>)`.
 The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pure.
 
-- `lock snapshot --latest` writes `debian_snapshots` with the newest ID each archive lists that is at
-  least 30 minutes old (`snapshots.SETTLE`: the service lists a snapshot minutes before its files stop
-  answering 404), and removes `debian_snapshot`: the one-command migration of a lock written before schema 3.
+- `lock snapshot --latest` writes `debian_snapshots` with each archive's `latest` ID (below), and removes
+  `debian_snapshot`: the one-command migration of a lock written before schema 3.
 - `lock snapshot --id <ID>` takes a bare ID (resolved per archive as above) and writes the same.
   `lock snapshot --id debian=<ID> [--id debian-security=<ID>]` moves only the archives named, each to
   an ID it lists; on a lock with `debian_snapshot` the archive not named keeps what the old ID served.
@@ -914,12 +914,28 @@ The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pur
   archive is pinned to and whether it is completed (listed, or for a bare ID the stricter rule), and
   fails an ID its archive does not list.
 - `plan --snapshot lock|latest|<ID>|debian=<ID>,debian-security=<ID>` chooses the snapshots without
-  editing the lock (default `lock`). `latest` is the newest ID each archive lists that is at least 30 minutes old, for a nightly run
-  whose consumer writes the new IDs into the lock only once its builds pass. A missing or unknown
-  archive is a usage error.
+  editing the lock (default `lock`). `latest` (below) is for a nightly run whose consumer writes the new
+  IDs into the lock only once its builds pass. A missing or unknown archive is a usage error.
 - `lock baseline --id <ID>` moves the baseline. It stays one ID for both archives under the stricter
   rule, it is a deliberate step, typically at a Debian point release, and it rebuilds only the images
   whose apt sources point at the baseline.
+
+**What `latest` is.** For each archive, the newest ID it lists that passes two tests. It is at least
+30 minutes old (`snapshots.SETTLE`: the service lists a snapshot minutes before its files stop answering
+404). And every suite a build reads from that archive (`debian.suites`: the suite and its `-updates` from
+`debian`, its `-security` from `debian-security`) has a signed release there: `dists/<suite>/InRelease`,
+else `Release` together with `Release.gpg`. Age alone is not enough: on 2026-12-27
+`debian 20261227T023029Z`, about 80 minutes old, served `trixie`'s `InRelease` but, for `trixie-updates`,
+`Release` alone, so `apt-get update` on it failed as not signed; hours later both files answered. An ID that
+fails is stepped over for the one listed before it, at most `snapshots.CANDIDATES` (8) per archive, and
+then the command refuses, naming the archive, the oldest ID tried and the suite. Only a 404 says a file is
+missing: any other failed read stops the command. The probe asks whether the files are served; their
+signatures are verified where the indices are read (`plan` reads `InRelease`, 7.2).
+
+`plan` takes the suite from the definition. `lock snapshot --latest` takes it from `--definition`, else from
+the `factory.toml` beside the lock, else from the `debian-baseline` entry's url, which the lock rules hold to
+the definition's suite; with none of these it refuses. An ID named explicitly (the lock's, `--id`,
+`--snapshot <ID>`) is used as named and not probed.
 
 ### 7.6 What does and does not rebuild
 
@@ -1480,7 +1496,7 @@ dependency outside the standard library), published as a release asset with its 
 
 ```text
 debian-image-factory lock check [--offline]              the lock and the definition agree; snapshot IDs re-resolved
-debian-image-factory lock snapshot --latest | --id ID|ARCHIVE=ID...   pin the build snapshots, one per archive
+debian-image-factory lock snapshot --latest | --id ID|ARCHIVE=ID... [--definition FILE]   pin the build snapshots, one per archive
 debian-image-factory lock baseline --id ID               move the baseline snapshot (the debian-baseline entry)
 debian-image-factory lock checksums [--entry NAME]       fill checksums of entries whose version moved; verify vendor indices and signatures
 debian-image-factory plan [--against TARGET]... [--snapshot lock|latest|ID|ARCHIVE=ID,...] [--param K=V]... [--params FILE]

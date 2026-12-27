@@ -71,9 +71,19 @@ def parser() -> argparse.ArgumentParser:
         help="pin the build snapshots, one per archive (writes debian_snapshots, which replaces debian_snapshot)",
     )
     files_options(snapshot, definition=False)
+    snapshot.add_argument(
+        "--definition",
+        type=Path,
+        help=(
+            "the build definition, whose suite --latest checks is signed (default: factory.toml beside the "
+            "lock, else the suite the lock's debian-baseline entry names)"
+        ),
+    )
     sources_options(snapshot)
     which = snapshot.add_mutually_exclusive_group(required=True)
-    which.add_argument("--latest", action="store_true", help="the newest snapshot each archive lists")
+    which.add_argument(
+        "--latest", action="store_true", help="the newest snapshot each archive lists with its suites signed"
+    )
     which.add_argument(
         "--id",
         action="append",
@@ -395,7 +405,9 @@ def dispatch(arguments: argparse.Namespace) -> int:
                 choice = "latest" if arguments.latest else snapshots.parse_ids(arguments.id)
             except ValueError as error:
                 raise commands.Usage(f"--id: {error}") from None
-            return commands.lock_snapshot(arguments.lock, choice, sources_of(arguments), sys.stdout)
+            return commands.lock_snapshot(
+                arguments.lock, choice, arguments.definition, sources_of(arguments), sys.stdout
+            )
         if arguments.lock_command == "baseline":
             return commands.lock_baseline(
                 arguments.lock, arguments.definition, arguments.id, sources_of(arguments), sys.stdout

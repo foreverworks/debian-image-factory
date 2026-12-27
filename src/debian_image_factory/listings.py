@@ -1,4 +1,5 @@
-"""The network edge for snapshot listings (DESIGN 7.5): read `/mr/timestamp/` answers, live or recorded.
+"""The network edge for choosing snapshots (DESIGN 7.5): read `/mr/timestamp/` answers, live or recorded, and
+whether a suite is signed at an ID.
 
 Whatever is read goes through `snapshots.parse_listing` before anything trusts it. The service caches a
 listing for ten minutes, so an ID that is named explicitly and is newer than the newest the listing holds is
@@ -6,6 +7,7 @@ confirmed with a narrow read of just that ID (`confirm`), at a URL no cache has 
 """
 
 import json
+import urllib.error
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
@@ -64,6 +66,38 @@ def confirm(
         if listed_in_answer(data, archive, snapshot_id):
             confirmed[archive] = (*ids, snapshot_id)
     return confirmed
+
+
+def _served(url: str, read: Callable[[str], bytes]) -> bool:
+    """False when the server answers 404. Any other failure is OSError: it does not say the file is missing."""
+    try:
+        read(url)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise OSError(f"{url}: {error}") from None
+    except OSError as error:
+        raise OSError(f"{url}: {error}") from None
+    return True
+
+
+def unsigned_suite(
+    archive: str,
+    snapshot_id: str,
+    dists: Sequence[str],
+    base: str = BASE,
+    read: Callable[[str], bytes] = remote.read_url,
+) -> str | None:
+    """The first of `dists` with no signed release at `snapshot_id`: no `InRelease`, and not both `Release` and
+    `Release.gpg`. None when each has one. The files' presence only: their signatures are verified by whoever
+    reads the indices. Raises OSError when a read fails other than with 404."""
+    for dist in dists:
+        url = f"{base.rstrip('/')}/archive/{archive}/{snapshot_id}/dists/{dist}"
+        if _served(f"{url}/InRelease", read):
+            continue
+        if not (_served(f"{url}/Release", read) and _served(f"{url}/Release.gpg", read)):
+            return dist
+    return None
 
 
 def load_listings(directory: Path) -> dict[str, tuple[str, ...]]:

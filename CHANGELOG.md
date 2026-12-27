@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.1 (2026-12-27)
+
+- `plan --snapshot latest` and `lock snapshot --latest` take a snapshot ID only when every suite a build reads
+  from that archive is signed there (`InRelease`, else `Release` with `Release.gpg`), and otherwise step back to
+  the ID listed before it, at most 8 per archive, then refuse, naming the archive, the ID and the suite. A
+  30-minute age was not enough: an 80-minute-old `debian` ID served no signed `trixie-updates` Release, so
+  `apt-get update` on it failed. A probe answered with anything but 200 or 404 stops the command.
+- `lock snapshot --latest` therefore needs the suite. It reads it from the `factory.toml` beside the lock, else
+  from the lock's `debian-baseline` entry. A lock with neither now needs `--definition FILE`, a new option of
+  `lock snapshot`; without it the command refuses and writes nothing.
+
 ## 0.10.0 (2026-12-19)
 
 - The engine revision is 2. The `Check-Valid-Until: no` line in baseline apt sources changed the bytes of images with
