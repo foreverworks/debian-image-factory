@@ -871,7 +871,7 @@ always serves itself, and the service writes a snapshot's listing row and its wh
 database transaction (the `import_from_filesystem` function of the `snapshot` script in
 https://salsa.debian.org/snapshot-team/snapshot, read on 2026-11-23), so a listed snapshot is complete. A file that has not reached a mirror
 yet is a 404 or a checksum mismatch, so the build stops instead of building something else (and `latest`,
-below, passes over an ID whose signed Release files are not served yet). Nothing
+below, passes over an ID whose `InRelease` files are not served yet). Nothing
 has to be listed after it, so a security fix can be built with as soon as its own archive lists it,
 and the two archives never wait for each other.
 
@@ -923,14 +923,15 @@ The narrow read is at the network edge (`listings.py`); `snapshots.py` stays pur
 **What `latest` is.** For each archive, the newest ID it lists that passes two tests. It is at least
 30 minutes old (`snapshots.SETTLE`: the service lists a snapshot minutes before its files stop answering
 404). And every suite a build reads from that archive (`debian.suites`: the suite and its `-updates` from
-`debian`, its `-security` from `debian-security`) has a signed release there: `dists/<suite>/InRelease`,
-else `Release` together with `Release.gpg`. Age alone is not enough: on 2026-12-27
-`debian 20261227T023029Z`, about 80 minutes old, served `trixie`'s `InRelease` but, for `trixie-updates`,
-`Release` alone, so `apt-get update` on it failed as not signed; hours later both files answered. An ID that
-fails is stepped over for the one listed before it, at most `snapshots.CANDIDATES` (8) per archive, and
-then the command refuses, naming the archive, the oldest ID tried and the suite. Only a 404 says a file is
-missing: any other failed read stops the command. The probe asks whether the files are served; their
-signatures are verified where the indices are read (`plan` reads `InRelease`, 7.2).
+`debian`, its `-security` from `debian-security`) serves `dists/<suite>/InRelease` there. Age alone is not
+enough: on 2026-12-27 `debian 20261227T023029Z`, about 80 minutes old, served `trixie`'s `InRelease` but,
+for `trixie-updates`, `Release` alone, so `apt-get update` on it failed as not signed; hours later
+`InRelease` answered. `Release` with `Release.gpg` is not enough either: apt would take them, but the factory
+reads `InRelease` alone (7.2), and `debian 20261227T204618Z` served exactly those two for `trixie-updates`,
+so a `plan` on it failed. An ID that fails is stepped over for the one listed before it, at most
+`snapshots.CANDIDATES` (8) per archive, and then the command refuses, naming the archive, the oldest ID
+tried and the suite. Only a 404 says a file is missing: any other failed read stops the command. The probe
+asks whether the file is served; its signature is verified where the indices are read.
 
 `plan` takes the suite from the definition. `lock snapshot --latest` takes it from `--definition`, else from
 the `factory.toml` beside the lock, else from the `debian-baseline` entry's url, which the lock rules hold to

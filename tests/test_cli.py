@@ -1056,13 +1056,19 @@ class LockTest(CliCase):
             self.assertEqual((plan.code, plan.err), (0, ""))
             self.assertEqual(jsonable(json.loads(plan.out))["snapshots"], stepped_back)
 
-    def test_latest_takes_a_suite_signed_by_release_and_release_gpg(self) -> None:
+    def test_latest_steps_back_from_a_suite_with_release_and_release_gpg_but_no_in_release(self) -> None:
+        # debian 20261227T204618Z served trixie-updates' Release and Release.gpg and no InRelease: apt would take
+        # it, `plan` reads InRelease alone and failed on it.
         root = self.workspace()
         answers = {updates(LATER_ID, "InRelease"): None, updates(LATER_ID, "Release.gpg"): b"signature"}
         with self.answering(answers):
             run = self.run_cli(root, "lock", "snapshot", "--latest")
-        self.assertEqual((run.code, run.err), (0, ""))
-        self.assertEqual(self.lock_data(root)["debian_snapshots"], BOTH_LATER)
+            self.assertEqual((run.code, run.err), (0, ""))
+            stepped_back = {"debian": SECOND_ID, "debian-security": LATER_ID}
+            self.assertEqual(self.lock_data(root)["debian_snapshots"], stepped_back)
+            plan = self.plan(root, "--snapshot", "latest")
+            self.assertEqual((plan.code, plan.err), (0, ""))
+            self.assertEqual(jsonable(json.loads(plan.out))["snapshots"], stepped_back)
 
     def test_latest_refuses_when_no_candidate_is_signed(self) -> None:
         root = self.workspace()
@@ -1070,7 +1076,7 @@ class LockTest(CliCase):
         unsigned = {updates(one, "InRelease"): None for one in (FIRST_ID, SECOND_ID, LATER_ID)}
         message = (
             "archive debian has no signed snapshot among the 3 newest it could use: "
-            f"{FIRST_ID}, the oldest tried, serves no signed release of trixie-updates"
+            f"{FIRST_ID}, the oldest tried, serves no InRelease of trixie-updates"
         )
         with self.answering(unsigned):
             for run in (

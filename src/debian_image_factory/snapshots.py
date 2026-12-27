@@ -31,7 +31,7 @@ type Pin = str | Mapping[str, str]
 """What names the snapshots: one bare ID covering every archive, or an exact ID per archive."""
 
 type Unsigned = Callable[[str, str], str | None]
-"""(archive, ID) -> a suite of the archive that has no signed release at the ID, None when every one has. The
+"""(archive, ID) -> a suite of the archive that has no `InRelease` at the ID, None when every one has. The
 network answers it (`listings.unsigned_suite`)."""
 
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}Z")
@@ -42,7 +42,7 @@ stop answering 404 (debian-security 20261129T181258Z: 404 at 18:13 and 18:14 UTC
 newest ID is skipped until it is this old, and a nightly started just after a publish builds the one before."""
 CANDIDATES: Final = 8
 """The most IDs of one archive `latest` checks for signed suites, newest first, before it refuses. Age alone does
-not say an ID is served whole (debian 20261227T023029Z, 80 minutes old: no signed trixie-updates Release)."""
+not say an ID is served whole (debian 20261227T023029Z, 80 minutes old: no trixie-updates InRelease)."""
 CHOICES = ("lock", "latest")
 """The words `plan --snapshot` accepts besides IDs."""
 
@@ -211,8 +211,7 @@ def latest(listings: Listings, now: datetime | None = None, unsigned: Unsigned |
         else:
             refused.append(
                 f"archive {archive} has no signed snapshot among the {len(tried)} newest it could use: {tried[0]}, "
-                f"the oldest tried, serves no signed release of {missing} "
-                "(neither InRelease nor Release with Release.gpg)"
+                f"the oldest tried, serves no InRelease of {missing}"
             )
     if refused:
         raise ValueError("; ".join(refused))

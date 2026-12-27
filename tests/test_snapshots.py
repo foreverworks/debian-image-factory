@@ -30,11 +30,10 @@ class UnsignedSuiteTests(unittest.TestCase):
             "debian", "20260101T000000Z", ["trixie", "trixie-updates"], base="https://s.example/", read=read
         )
 
-    def test_in_release_or_release_with_release_gpg_signs_a_suite(self) -> None:
-        signed = {"trixie/InRelease", "trixie-updates/Release", "trixie-updates/Release.gpg"}
-        self.assertIsNone(self.unsigned(signed))
-        for one in ("trixie-updates/Release", "trixie-updates/Release.gpg"):
-            self.assertEqual(self.unsigned(signed - {one}), "trixie-updates")
+    def test_each_suite_needs_its_in_release_and_release_with_release_gpg_is_not_enough(self) -> None:
+        self.assertIsNone(self.unsigned({"trixie/InRelease", "trixie-updates/InRelease"}))
+        detached = {"trixie/InRelease", "trixie-updates/Release", "trixie-updates/Release.gpg"}
+        self.assertEqual(self.unsigned(detached), "trixie-updates")
         self.assertEqual(self.unsigned(set()), "trixie")
 
     def test_a_failure_other_than_404_does_not_read_as_unsigned(self) -> None:
@@ -339,7 +338,7 @@ class ProblemsAndResolveTests(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError,
             "archive a has no signed snapshot among the 8 newest it could use: 20260104T000000Z, the oldest tried, "
-            "serves no signed release of trixie-updates",
+            "serves no InRelease of trixie-updates",
         ):
             snapshots.resolve("latest", {"a": ids}, None, just_after, unsigned)
         self.assertEqual(asked, ids[3:11][::-1])

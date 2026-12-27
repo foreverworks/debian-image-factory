@@ -88,14 +88,12 @@ def unsigned_suite(
     base: str = BASE,
     read: Callable[[str], bytes] = remote.read_url,
 ) -> str | None:
-    """The first of `dists` with no signed release at `snapshot_id`: no `InRelease`, and not both `Release` and
-    `Release.gpg`. None when each has one. The files' presence only: their signatures are verified by whoever
-    reads the indices. Raises OSError when a read fails other than with 404."""
+    """The first of `dists` with no `InRelease` at `snapshot_id`, None when each has one. `InRelease` alone counts,
+    since `archive.fetch_suite` reads nothing else: a `Release` with its `Release.gpg`, which apt would take, is not
+    enough. The file's presence only: its signature is verified by whoever reads the indices. Raises OSError when a
+    read fails other than with 404."""
     for dist in dists:
-        url = f"{base.rstrip('/')}/archive/{archive}/{snapshot_id}/dists/{dist}"
-        if _served(f"{url}/InRelease", read):
-            continue
-        if not (_served(f"{url}/Release", read) and _served(f"{url}/Release.gpg", read)):
+        if not _served(f"{base.rstrip('/')}/archive/{archive}/{snapshot_id}/dists/{dist}/InRelease", read):
             return dist
     return None
 

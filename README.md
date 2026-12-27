@@ -180,7 +180,7 @@ The checksums are real (Node.js 26.13.1, and the keyring at that commit of nodej
 The build snapshots move as often as you like, each archive on its own clock, and never end up inside an
 image. `debian_snapshots` names the exact ID each archive lists (`debian-image-factory lock snapshot --latest`
 writes it; an older lock with one `debian_snapshot` still works). `latest` is the newest ID that is at least
-30 minutes old and serves a signed release of every suite a build reads from the archive. If your images'
+30 minutes old and serves the `InRelease` of every suite a build reads from the archive. If your images'
 own apt sources should point at a snapshot too, that is a second, deliberate one, the baseline:
 `debian-image-factory lock baseline --id <ID>` adds it as one more entry. The lock format is
 shared with [input-lock](https://github.com/foreverworks/input-lock), a small library the factory
