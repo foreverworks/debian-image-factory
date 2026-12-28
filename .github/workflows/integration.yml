@@ -62,7 +62,7 @@ jobs:
       # tests/integration/test_signing.py signs with a key and checks the signatures with the real cosign
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
 
       - name: Integration tests (docker and the network), this shard
         run: scripts/test integration --shard "$SHARD"
